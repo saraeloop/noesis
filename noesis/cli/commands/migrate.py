@@ -72,7 +72,7 @@ class MigrateCommand:
         except ImportError as exc:  # pragma: no cover - defensive
             renderer.echo(
                 "Failed to load migration tooling. Install the optional dependencies with "
-                "`pip install noesis[migrate]`."
+                "`pip install 'noesis-core[migrate]'`."
             )
             renderer.echo(str(exc))
             return EXIT_ERROR

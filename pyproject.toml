@@ -3,7 +3,7 @@ requires = ["hatchling>=1.21.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "noesis"
+name = "noesis-core"
 version = "1.0.0"
 description = "Noēsis — a framework for intuition-guided agentic reasoning."
 readme = { file = "README.md", content-type = "text/markdown" }
@@ -81,6 +81,9 @@ include = [
   "README.md",
   "pyproject.toml",
 ]
+[tool.hatch.build.targets.wheel]
+packages = ["noesis"]
+
 [tool.hatch.build.targets.sdist]
 include = [
   "noesis/**",

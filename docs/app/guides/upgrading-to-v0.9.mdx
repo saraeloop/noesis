@@ -11,7 +11,7 @@ Migrating to **Noēsis v0.9** removes the long-standing compatibility shims. The
 noesis migrate . && pytest -q && noesis view runs/demo/ep_20251104_155501_805857_c5f4_s0 --pretty
 ```
 
-- Install the optional extras once (`pip install noesis[migrate] noesis[ui]`) so the codemod and Rich/Textual viewer enhancements are available.
+- Install the optional extras once (`pip install 'noesis-core[migrate,ui]'`) so the codemod and Rich/Textual viewer enhancements are available.
 - The codemod prints a `{renamed, replaced, skipped}` summary and a **TODO** list if references remain.
 - Use `--dry-run` or `--json` for CI previews, and `--fail-on-invalid` in the viewer when you are ready to gate on schema health.
 
@@ -57,4 +57,4 @@ Use `--events` to stream raw JSONL or `--json` for machine-readable output.
 
 ## Dashboard (TUI) preview
 
-`pip install noesis[ui]` will unlock the upcoming Textual dashboard: timeline on the left, payload/metrics/governance tabs on the right, and keybindings (`j/k` to navigate, `/` to filter, `g` for governance). Stay tuned for the release announcement.
+`pip install 'noesis-core[ui]'` will unlock the upcoming Textual dashboard: timeline on the left, payload/metrics/governance tabs on the right, and keybindings (`j/k` to navigate, `/` to filter, `g` for governance). Stay tuned for the release announcement.

@@ -18,7 +18,7 @@ try:
 except ImportError as exc:  # pragma: no cover - executed only when missing extra
     raise RuntimeError(
         "Gradio is not installed. Install the optional UI extras with "
-        "`uv pip install 'noesis[ui]'` to run this demo."
+        "`uv pip install 'noesis-core[ui]'` to run this demo."
     ) from exc
 
 import noesis as ns

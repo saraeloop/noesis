@@ -125,7 +125,15 @@ The CLI view highlights plan steps, veto counts, and per-action outcomes so non-
 
 ## Installation
 
-> For now, clone the repository to explore examples and artifacts locally.
+Use a fresh Python 3.11+ environment. The PyPI distribution is `noesis-core`. The unrelated `noesis` distribution uses the same import name, so keep them in separate environments.
+
+```bash
+python -m pip install noesis-core==1.0.0
+noesis version
+python -c "import noesis as ns"
+```
+
+Clone the repository to explore examples and artifacts locally.
 
 Need the CLI (`noesis run …`, `noesis solve …`, `noesis view …`, `noesis migrate …`)? Install the console script from source with `uv tool install .` or `pipx install .`. Optional pretty-printing for CLI JSON uses `jq` (`brew install jq`).
 

@@ -22,5 +22,5 @@ template: |
 
   ## Install
   ```bash
-  pip install noesis==$RESOLVED_VERSION
+  pip install noesis-core==$RESOLVED_VERSION
   ```
