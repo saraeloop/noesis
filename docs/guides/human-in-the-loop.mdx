@@ -38,6 +38,17 @@ def apply_review(run_dir, checkpoint_id, decision: ToolApprovalDecision, *, usin
 
 The bridge verifies the approved decision against the pending invocation, including the reviewed fingerprint and any required impact hash. Do not synthesize an approval from the latest draft at resume time: if the draft or its impact changed after review, obtain a fresh decision for the changed action.
 
+## Diagnose a blocked continuation
+
+If the run paused on a governance veto, check the policy and the checkpoint
+before attempting continuation. A veto by itself grants no tool approval.
+For Slack or asynchronous reviews, pass the original IDs through the review
+handler and authenticate the reviewer before saving a decision. Keep the
+pending run ID in the review queue even if it is absent from recent runs.
+
+If the runtime rejects the checkpoint, use the [checkpoint checks](/reference/python-api#diagnose-a-rejected-checkpoint).
+For a missing or mismatched draft, inspect the [adapter records](/guides/integrate-adapters#common-pitfalls).
+
 ## Verify what happened
 
 - **Before approval:** the episode has a pending draft and a checkpoint, no tool execution, and no final seal.
