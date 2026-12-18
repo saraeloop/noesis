@@ -11,7 +11,7 @@ _Understanding, made observable._
 
 Noēsis is a cognitive runtime for agent workflows. It turns each run into an auditable episode with a causal event chain, governed side effects, and resumable execution.
 
-Each run produces a structured artifact pack (`events.jsonl`, `summary.json`, `state.json`, `manifest.json`) that can be inspected, audited, and verified.
+Each run produces structured artifacts that can be inspected, audited, and verified. Terminal runs seal `events.jsonl`, `summary.json`, `state.json`, `final.json`, and `manifest.json`. Paused runs retain the trace and state for continuation.
 
 Bring your own graphs, loops, tools, and prompts. Noēsis adds runtime evidence, verification, and governance boundaries without replacing your orchestrator or agent framework.
 
@@ -42,7 +42,7 @@ Noēsis gives you a third option: keep your orchestrator, but run it inside a ru
 
 ## What Noēsis does
 
-- **structured episodes**: every run emits `events.jsonl`, `summary.json`, `state.json`, `final.json`, and `manifest.json`
+- **structured episodes**: each episode has a trace and state, with a sealed bundle on completion
 - **governed side effects**: review, audit, veto, or pause actions before they execute
 - **resumable execution**: interrupt, checkpoint, and continue the same run
 - **verification**: capture workspace evidence and assert expected changes
@@ -58,28 +58,12 @@ episode_id = ns.run("Draft a weekly engineering update", intuition=True)
 summary = ns.summary.read(episode_id)
 timeline = list(ns.events.read(episode_id))
 
-ns.set(
-    governance_mode="enforce",
-    governance_pause_on_veto=True,
-    governance_failure_policy="fail_closed",
-    prompt_provenance_enabled=True,
-    prompt_provenance_mode="full",
-)
+print(summary["episode_id"], len(timeline))
+```
 
-# Start the run
-episode_id = ns.solve(
-    task="Apply canary rollout config to production",
-    using=lambda: my_agent(),
-    workspace="./repo",
-    verify=(
-        ns.file_exists("canary-rollout.json"),
-        ns.only_modified(["canary-rollout.json"]),
-    ),
-)
-
-# Governance vetoes the risky write →
-# run automatically emits interrupt + checkpoint
-# UI shows: run is paused, waiting on you
+To require human review, configure the integration to pause before dispatch.
+See [the approval guide](docs/guides/human-in-the-loop.mdx) for a working
+handoff between the review handler and the runtime.
 
 ## How it works
 
@@ -106,7 +90,7 @@ flowchart LR
 
 ## Artifact layout
 
-By default, Noēsis writes artifacts under `.noesis/episodes/`:
+The terminal bundle includes the final marker and manifest. By default, Noēsis writes artifacts under `.noesis/episodes/`:
 
 ```text
 .noesis/
@@ -119,7 +103,7 @@ By default, Noēsis writes artifacts under `.noesis/episodes/`:
       manifest.json
       learn.jsonl     # optional
       prompts.jsonl   # optional
-      snapshots/
+      snapshots/      # workspace verification only
         pre.json
         post.json
 ```
@@ -158,58 +142,66 @@ except NoesisVeto as veto:
 
 ## Workspace verification
 
-## Artifact contract
-
-Every episode writes a sealed artifact pack:
-
-episode_id = ns.solve(
-    "Update config",
-    using="my.module:adapter_fn",
-    workspace=".",
-    verify=verify,
-)
-```
-
-## Pause, checkpoint, and continue
+Use `verify=...` with a workspace root to assert expected file changes. The
+runtime writes pre/post workspace snapshots and records verification state in
+the episode artifacts.
 
 ```python
 import noesis as ns
 
+verify = (
+    ns.file_exists("canary-rollout.json"),
+    ns.file_contains("canary-rollout.json", '"canary": true'),
+    ns.only_modified(["canary-rollout.json"]),
+)
+
 episode_id = ns.solve(
     task="Update rollout config",
-    using=lambda: my_agent(),
+    using="my.module:adapter_fn",
     workspace="./repo",
-    verify=(
-        ns.file_exists("canary-rollout.json"),
-        ns.file_contains("canary-rollout.json", "canary: true"),
-        ns.only_modified(["canary-rollout.json"]),
-    ),
+    verify=verify,
 )
 ```
 
-Verification produces `snapshots/pre.json` and `snapshots/post.json` and records verification state in the episode artifacts.
+Common constraints:
 
----
+- `file_exists(path)` requires a file to exist after the run.
+- `file_contains(path, text)` matches literal text. It does not evaluate regular
+  expressions; compiled patterns must be passed with `literal=True`, which
+  matches the pattern text.
+- `only_modified(paths)` fails when files outside the allowlist change.
+- `no_modifications()` requires a clean post-run workspace.
 
-interrupt_id = ns.interrupt(episode_id, reason="awaiting approval")
-checkpoint = ns.checkpoint(episode_id, caused_by=interrupt_id)
+## Pause, checkpoint, and continue
 
-ns.resume(episode_id, checkpoint_id=checkpoint["checkpoint_id"])
+A paused run keeps its event log, state and checkpoint. An active integration
+can call `ns.interrupt()` and `ns.checkpoint()` before the run seals. A paused
+approval workflow may already have a checkpoint. Keep its ID with the run ID.
 
-episode_id = ns.resume_run(
-    episode_id,
-    checkpoint_id=checkpoint["checkpoint_id"],
-    using=my_graph,
-)
+```python
+import noesis as ns
 
-episode_id = session.solve(task="...", using=lambda: my_agent())
-restore()
+def continue_after_review(episode_id, checkpoint_id, adapter):
+    # The review handler has persisted approval for the pending draft.
+    return ns.resume_run(episode_id, checkpoint_id=checkpoint_id, using=adapter)
 ```
 
-Rule of thumb:
+Use the original storage and adapter. The runtime checks the event offset,
+last event ID, state hash and artifact digest before continuing. A sealed run
+cannot resume. Use `ns.resume()` only to record a lifecycle transition without
+continuing execution.
 
-- `resume()` emits lifecycle evidence only
-- `resume_run()` emits `run.resume` and continues execution
+## Group runs by process
+
+```bash
+noesis run "Draft release notes" --process release-docs
+noesis processes --process release-docs
+noesis runs --process release-docs
+```
+
+Use `ns.run("Draft release notes", process="release-docs")` in Python.
+In the same workspace, repeated runs share a process ID and receive
+distinct run indexes. Each episode keeps its own artifact directory.
 
 ## Install
 
@@ -240,16 +232,16 @@ uv run python examples/demo.py
 
 ## Docs and links
 
-- Artifacts guide: `docs/artifacts/state.md`
-- Schema index: `docs/app/reference/schema-index.mdx`
-- CLI reference: `docs/app/reference/cli/page.mdx`
-- Quickstart guide: `docs/app/guides/quickstart/page.mdx`
-- Examples: `examples/README.md`
+- [Quickstart](docs/quickstart.mdx)
+- [Artifacts](docs/explanation/artifacts.mdx) and [event schema](docs/reference/events.mdx)
+- [Python API](docs/reference/python-api.mdx) and [CLI](docs/reference/cli.mdx)
+- [Process registry](docs/reference/process-registry.mdx)
+- [Examples](examples/README.md)
 
 ## Status
 
 - Package: `noesis` v1.0.0
-- Schema pack: summary/state/events/kpi v1.0.0
+- [Versioned artifact schemas](docs/schema/)
 - Python: >= 3.11
 - CI: contracts, schema guard, and release preparation run in GitHub Actions
 
