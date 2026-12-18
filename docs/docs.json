@@ -5,7 +5,6 @@
   "description": "Noēsis is a lightweight cognitive control layer for agent workflows with auditable episodes and optional policy enforcement.",
   "author": "Sara Loera",
   "url": "https://docs.noesis.systems",
-  "version": "1.0.0",
   "license": "Apache-2.0",
   "copyright": "Sara Loera",
   "keywords": ["AI", "agents", "learning", "adaptation", "framework", "cognition", "observability", "reasoning", "langgraph", "crewai", "intuition", "direction", "governance", "insight", "evals"],
@@ -101,8 +100,7 @@
           {
             "group": "Configuration",
             "pages": [
-              "reference/configuration",
-              "reference/llms-txt"
+              "reference/configuration"
             ]
           }
         ]
