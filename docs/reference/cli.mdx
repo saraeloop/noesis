@@ -121,13 +121,41 @@ noesis events ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C --phase governance
 
 ### Process-oriented inspection
 
+Run `noesis` for the home screen or `noesis --full` for the expanded view.
+
 ```bash
+# Start grouped runs
+noesis run "Draft release notes" --process release-docs
+noesis run "Publish changelog" --process release-docs
+
 # Process liveness and metadata
 noesis processes --limit 20
+noesis processes --process release-docs
 
 # Runs for a specific process
-noesis runs --process alpha --limit 20
+noesis runs --process release-docs --limit 20
 ```
+
+`--process` is an operator-facing label. The runtime derives an opaque
+`process_id` from the resolved workspace identity plus the label, then stores a
+record under the configured Noēsis root's `processes/` directory. Runs started
+with the same label from the same workspace share the same process record and a
+monotonic `run_index`.
+
+Process liveness is best-effort metadata:
+
+- `running`: the process has a recent heartbeat.
+- `stale`: the last heartbeat is older than the registry stale threshold.
+- `idle`: the latest run completed and no active run is registered.
+- `error`: the registry recorded a terminal error status.
+
+Use `noesis ps --process <name-or-id>` or `noesis runs --process <name-or-id>`
+to filter episode rows by process name or process id.
+
+
+If `runs` is empty, compare the process ID, workspace and storage root.
+A running episode may have no summary yet. See the [process registry](/reference/process-registry)
+for heartbeat and recovery checks.
 
 ### Diagnostics and integrity
 
@@ -145,6 +173,23 @@ noesis diagnostics replay .noesis/episodes/ep_a .noesis/episodes/ep_b
 noesis validate-ports
 ```
 
+`diagnostics replay` compares two episode directories using the same drift logic as the CI replay gate:
+
+```bash
+noesis diagnostics replay .noesis/episodes/ep_a .noesis/episodes/ep_b --json
+```
+
+Replay returns `0` for `NO_DRIFT`, `1` for behavioral drift, and `2` for missing replay arguments. JSON mode emits:
+
+```json
+{
+  "status": "DRIFT",
+  "mismatches": [
+    {"artifact": "events.jsonl", "detail": "structural drift"}
+  ]
+}
+```
+
 Trace integrity is fail-closed. Commands that read `events.jsonl` (for example `noesis events` and `noesis view`) return a non-zero exit code when the event log is corrupted, rather than skipping bad lines.
 
 ### Other utility commands
@@ -156,13 +201,39 @@ noesis explain ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C
 # Interactive terminal UI
 noesis browse
 
-# Migrate old storage layout
+# Migrate old storage layout (copy, do not delete)
 noesis migrate-layout
+noesis migrate-layout --json
 
 # Help
 noesis help
 noesis help events
 ```
+
+## Migrate a legacy layout
+
+`noesis migrate-layout` copies episode directories and process JSON from legacy roots into the canonical `.noesis/` tree. Source files are left in place.
+
+```bash
+noesis migrate-layout --json
+```
+
+JSON fields (`MigrationResult.to_dict()`):
+
+| Field | Meaning |
+| --- | --- |
+| `episodes_copied` | Number of `ep_*` directories copied |
+| `processes_copied` | Number of process `*.json` files copied |
+| `legacy_roots` | Absolute paths that were scanned |
+| `warnings` | Per-entry copy failures |
+
+Constraints:
+
+- Only **directories named `ep_*`** are treated as episodes. Nested `label/ep_...` trees are not flattened.
+- Existing destination paths are skipped (no overwrite).
+- A marker file `MIGRATED_FROM.json` is written at the layout root.
+
+After migration, confirm with `noesis ps` and `noesis processes`. Full layout notes: [Configure shared episode storage](/guides/configure-shared-storage).
 
 ## Command constraints
 
@@ -179,6 +250,7 @@ The verification parser enforces:
 
 - `run --json` emits a run-result envelope (`episode_id`, `episode_dir`, `artifacts`, `outcome`, `verification`, `capabilities`)
 - `ps --json` emits `{"episodes":[...], ...}`
+- `runs --json` returns a list of episode rows
 - `processes --json` emits `{"processes":[...], ...}`
 - `events --json` emits JSONL (one event per line)
 - `events --envelope` emits one JSON object containing all selected events
@@ -223,8 +295,34 @@ Cause: `textual` is not installed in the current environment.
 
 Fix: install UI dependencies, then re-run `noesis browse`.
 
+### `migrate-layout` copied 0 episodes
+
+Cause: no legacy root contained a top-level `ep_*` directory, or destinations already exist.
+
+Fix:
+
+- run `noesis migrate-layout --json` and inspect `legacy_roots` / `warnings`
+- remember the copier does not recurse into `label/` folders
+- check `NOESIS_RUNS_DIR` so you are migrating the tree you think you are
+
 ### `invalid cli version (expected cli/MAJOR.MINOR)` on `run --json`
 
 Cause: unsupported `--cli-version` value.
 
-Fix: use `cli/1.0` or omit `--cli-version`.
+Fix: use a `cli/1.x` value such as `cli/1.1`, or omit `--cli-version`.
+
+### `DRIFT detected` from `diagnostics replay`
+
+Cause: the compared episode directories differ after replay normalization, or an action-candidate invariant failed.
+
+Fix:
+
+- inspect each reported `artifact` / `detail` pair
+- compare `events.jsonl` phase order and payloads first
+- re-run `uv run python scripts/replay_gate.py` if the drift affects checked-in golden fixtures
+
+### `usage: noesis diagnostics replay <run_a_dir> <run_b_dir>`
+
+Cause: replay mode needs two episode directories.
+
+Fix: pass concrete run directories, not only episode IDs.
