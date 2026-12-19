@@ -29,7 +29,11 @@ Episode directories are **flat**: `.noesis/episodes/ep_<ULID>/`. There is no `<l
 Paused runs (for example enforce veto with `governance_pause_on_veto=True`) write `events.jsonl`, `state.json`, `checkpoints/`, and any available learning records, but not `summary.json`, `final.json`, or `manifest.json` until the run terminates.
 
 <Info>
-**Episode IDs** are `ep_` plus a 26-character Crockford ULID (48-bit timestamp + 80-bit entropy). **Directive, governance, and action-candidate IDs** use deterministic UUIDv5 for reproducible lineage tracking.
+**Episode IDs** are `ep_` plus a 26-character Crockford ULID (48-bit timestamp + 80-bit entropy).
+
+By default, the runtime derives `directive_id` (`dir-…`) and `governance_id` (`gov-…`) from content. Identical results can share an ID across episodes. The episode runner generates `legacy_directive_id` and `decision_id` as deterministic UUIDv5 values scoped to the episode.
+
+For `action_candidate_id`, the runtime preserves a nonempty ID supplied by the caller. Otherwise it generates a UUIDv5 from the episode ID and the candidate's canonical JSON. Treat the ID as a string when matching events.
 </Info>
 
 ## summary.json

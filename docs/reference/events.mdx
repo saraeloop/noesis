@@ -363,8 +363,8 @@ Records policy directives (meta mode only).
   "phase": "direction",
   "payload": {
     "schema_version": "1.2.0",
-    "directive_id": "dir_abc123",
-    "legacy_directive_id": "11111111-1111-1111-1111-111111111111",
+    "directive_id": "dir-586b69b936168b2cb06001eb",
+    "legacy_directive_id": "824fcc59-7823-5316-b33a-8615947aac17",
     "steps": ["meta:start", "intuition:risk-review"],
     "status": "applied",
     "reason": "heuristic-adjustment",
@@ -400,8 +400,8 @@ Direction schema version (`1.2.0` at time of writing).
 Stable directive identifier derived from content.
 </ResponseField>
 
-<ResponseField name="payload.legacy_directive_id" type="string">
-Legacy UUID retained for compatibility.
+<ResponseField name="payload.legacy_directive_id" type="string" required>
+The episode runner generates this compatibility UUIDv5 from the episode ID, step index, and directive rule.
 </ResponseField>
 
 <ResponseField name="payload.status" type="string" required>
@@ -446,30 +446,37 @@ Evidence propagated from intuition (`payload.evidence_ids` mirrors this when set
 
 ### governance
 
-Records governance decisions (meta mode only).
+Records pre-action decisions when governance runs with either planner.
 
 ```json
 {
   "phase": "governance",
   "payload": {
-    "governance_id": "gov_def456",
-    "decision_id": "dec_789",
+    "schema_version": "1.1.0",
+    "governance_id": "gov-70446c7ecafc09806d5817ef",
+    "decision_id": "63542bfa-ddeb-5ba0-ad4b-fadd0844346b",
     "decision": "allow",
     "rule_id": "rules.allow.default",
-    "score": 0.95,
+    "score": 0.1,
+    "message": "",
     "policy_id": "governance.rules",
     "policy_version": "1.0.0",
     "policy_kind": "rules",
-    "details": {
-      "checked_rules": ["rule1", "rule2"],
-      "matched_rule": "rule1"
-    }
-  }
+    "mode": "enforce",
+    "failure_policy": "fail_closed",
+    "enforced": false,
+    "details": {"goal": "Draft release notes"}
+  },
+  "caused_by": "action_candidate_event_id"
 }
 ```
 
 <ResponseField name="payload.governance_id" type="string" required>
-Unique governance event identifier.
+Stable identifier derived from the governance result. Use the event's top-level `id` to identify an individual occurrence.
+</ResponseField>
+
+<ResponseField name="payload.decision_id" type="string" required>
+The runtime generates a UUIDv5 from the episode ID and the rule ID, falling back to the policy ID or decision if the rule ID is empty.
 </ResponseField>
 
 <ResponseField name="payload.decision" type="string" required>
