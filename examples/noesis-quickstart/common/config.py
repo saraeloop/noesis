@@ -53,7 +53,7 @@ def import_noesis() -> Any:
     except Exception as e:
         raise NoesisApiError(
             "Could not import 'noesis'. Install it first.\n"
-            "Fix: uv sync (or pip install noesis)\n"
+            "Run `uv sync` in examples/noesis-quickstart to install the local runtime.\n"
             f"Import error: {e}"
         ) from e
 

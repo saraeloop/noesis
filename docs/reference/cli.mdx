@@ -1,24 +1,18 @@
 ---
 title: "CLI reference"
-description: "Command reference for the shipped Noēsis CLI entrypoint."
+description: "Command reference for the Noēsis CLI on the development branch."
 ---
 
-The `noesis` CLI entrypoint is implemented in `noesis/cli/__main__.py`.
-
-<Note>
-If you see docs or examples mentioning `noesis list`, `noesis show`, or `noesis solve`, those refer to an older CLI surface. The current shipped commands are documented on this page.
-</Note>
-
-## Install
-
-Install from source:
+Install [`noesis-core`](/quickstart) with `uv add noesis-core` or `pip install noesis-core`. The command is `noesis`. In a uv project, prefix CLI commands with `uv run`.
 
 ```bash
-git clone https://github.com/saraeloop/noesis.git
-cd noesis
-pipx install .
-# or: pip install -e .
+uv run noesis version
+uv run noesis --help
 ```
+
+<Note>
+This reference tracks [the development branch](/quickstart#run-from-source). PyPI 1.0.0 includes `noesis list`, `noesis show`, and `noesis solve`. On `main`, use `noesis ps` to list runs and `noesis view` to inspect them.
+</Note>
 
 ## Global options
 

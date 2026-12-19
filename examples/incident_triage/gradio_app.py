@@ -17,8 +17,8 @@ try:
     import gradio as gr
 except ImportError as exc:  # pragma: no cover - executed only when missing extra
     raise RuntimeError(
-        "Gradio is not installed. Install the optional UI extras with "
-        "`uv pip install 'noesis[ui]'` to run this demo."
+        "Gradio is required for this demo. From the repository root, run "
+        "`uv run --with gradio python -m examples.incident_triage.gradio_app`."
     ) from exc
 
 import noesis as ns

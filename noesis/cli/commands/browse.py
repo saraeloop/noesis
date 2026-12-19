@@ -29,7 +29,7 @@ class BrowseCommand:
             from ..tui.browse import run_browse
         except ImportError as e:
             renderer.echo(f"Textual not available: {e}")
-            renderer.echo("Install with: pip install 'noesis[ui]'")
+            renderer.echo("Install with `uv add 'noesis-core[ui]'` or `pip install 'noesis-core[ui]'`.")
             return 1
 
         # Fetch episodes
