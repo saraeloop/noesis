@@ -1,6 +1,6 @@
 # Noēsis Docs (Mintlify)
 
-This is the Mintlify site for the Noēsis documentation. We run source-first; PyPI will follow.
+This is the Mintlify site for the Noēsis documentation. The [quickstart](quickstart.mdx) covers the published `noesis-core` package. The API reference tracks `main`.
 
 ## Local preview
 

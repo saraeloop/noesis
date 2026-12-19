@@ -11,7 +11,7 @@ try:
 except ModuleNotFoundError as exc:  # pragma: no cover - import guard
     raise RuntimeError(
         "libcst is required for the migration codemod. Install the optional dependency with "
-        "`pip install noesis[migrate]` and retry."
+        "`uv add 'noesis-core[migrate]'` or `pip install 'noesis-core[migrate]'` and retry."
     ) from exc
 
 SUMMARY_SYMBOLS = {

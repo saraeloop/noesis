@@ -22,5 +22,11 @@ template: |
 
   ## Install
   ```bash
-  pip install noesis==$RESOLVED_VERSION
+  uv add noesis-core
+  ```
+
+  With pip, use `pip install noesis-core`.
+
+  ```python
+  import noesis as ns
   ```

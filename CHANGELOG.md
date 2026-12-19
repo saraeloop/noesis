@@ -54,7 +54,7 @@
 ### Notes
 - `noesis.state.store` now raises `ImportError` unless the legacy env flag is set; import `EpisodeIndex` from `noesis.episode`.
 - Validation helpers highlight schema issues as `file schema:label → $.pointer message`. Pass `--fail-on-invalid` to make the viewer exit non-zero when violations exist.
-- Optional extras keep the base install lean: `pip install noesis[migrate]` for the codemod and `noesis[ui]` for Rich/Textual viewer enhancements.
+- Optional extras keep the base install lean: `pip install 'noesis-core[migrate]'` for the codemod and `noesis-core[ui]` for Rich/Textual viewer enhancements.
 
 ## v0.8.0 – 2025-11-12
 ### Added

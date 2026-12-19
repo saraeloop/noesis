@@ -1,9 +1,11 @@
 ---
 title: "Noēsis"
-description: "A lightweight Python cognitive framework for orchestrating and tracing agentic reasoning. Understanding, made observable."
+description: "Noēsis is a lightweight cognitive control layer for agent workflows."
 ---
 
-Noēsis drops an explicit cognitive loop on top of any agent stack, so every run is an observable episode context in, actions out with Intuition, Direction, Governance, and Insight captured as immutable artifacts.
+**Noēsis is a lightweight cognitive control layer for agent workflows.** Inspect the plan, policy decisions, and recorded actions for each run.
+
+Install [`noesis-core`](/quickstart) with `uv add noesis-core` or `pip install noesis-core`. In Python, use `import noesis as ns`. The CLI is `noesis`.
 
 <CardGroup cols={2}>
   <Card title="Quickstart" icon="rocket" href="/quickstart">
@@ -85,7 +87,7 @@ print(summary["metrics"]["success"])
 print(timeline[0]["phase"], timeline[0].get("payload"))
 ```
 
-Every run produces a clean artifact structure:
+The PyPI 1.0.0 release writes to `runs/<episode_id>/`. The development branch (`main`) uses the layout below for completed runs.
 
 ```
 .noesis/episodes/

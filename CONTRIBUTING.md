@@ -9,7 +9,7 @@ Thanks for your interest in advancing Noēsis. This project blends framework eng
 
 ## Quickstart
 1. Fork the repository and create a feature branch.
-2. Install dependencies (`uv venv && uv sync`) and verify the test suite (`uv run pytest`).
+2. Install dependencies (`uv sync`) and verify the test suite (`uv run pytest`).
 3. Develop your change, keeping artifacts (datasets, configs, checkpoints) small but shareable.
 
 ## Issues: choose the right template

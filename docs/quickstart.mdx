@@ -3,122 +3,91 @@ title: "Quickstart"
 description: "Get your first Noēsis episode running in under 5 minutes."
 ---
 
-This guide walks you through installing Noēsis and running your first observable episode.
-
-## Prerequisites
-
-- Python 3.11 or later
-- `uv` package manager (recommended) or `pip`
-
-<Warning>
-Before running commands, set any LLM adapter or model provider environment variables (keys, endpoints). Noēsis reads them at runtime.
-</Warning>
+Install **`noesis-core`** from [PyPI](https://pypi.org/project/noesis-core/), import it as **`noesis`**, and inspect a run with the **`noesis`** CLI. This example requires Python 3.11+ and no API key.
 
 ## Installation
 
-The PyPI release is pending. For now, install from source:
-
 <Tabs>
-  <Tab title="From source (recommended)">
+  <Tab title="uv">
+    In a uv project, add the dependency. In an empty directory, run `uv init --bare` first.
+
     ```bash
-    git clone https://github.com/saraeloop/noesis.git
-    cd noesis
-    uv tool install .
-    # or: pipx install .
+    uv add noesis-core
     ```
   </Tab>
-  <Tab title="uv (when PyPI is live)">
+  <Tab title="pip">
     ```bash
-    uv add noesis
+    pip install noesis-core
     ```
-  </Tab>
-  <Tab title="pip (when PyPI is live)">
-    ```bash
-    pip install noesis
-    ```
+
+    Omit `uv run` from the commands below when using pip.
   </Tab>
 </Tabs>
 
 ## Run your first episode
 
-<Steps>
-  <Step title="Run a baseline episode">
-    Execute a simple episode using the CLI:
-
-    ```bash
-    noesis run "hello world" 
-    ```
-
-    This prints and stores the episode ID (for example, `ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C`) and creates artifacts in the `.noesis/episodes/` directory, relative to where you run the command.
-  </Step>
-
-  <Step title="List recent episodes">
-    View your episodes in a table:
-
-    ```bash
-    noesis ps --limit 5
-    ```
-
-    Add `-j` for JSON output when scripting:
-
-    ```bash
-    noesis ps -j | jq '.episodes[0]'
-    ```
-  </Step>
-
-  <Step title="Inspect the results">
-    View the episode dashboard and insight metrics:
-
-    ```bash
-    noesis view "$EP_ID"
-    noesis insight "$EP_ID"
-    ```
-  </Step>
-</Steps>
-
-## Using Python
-
-You can also run episodes programmatically:
+Save this as `demo.py`. The built-in workflow records a local episode and prints its ID.
 
 ```python
 import noesis as ns
 
-# Run an episode
-episode_id = ns.run("Draft a weekly engineering update", intuition=True)
+episode_id = ns.run("Draft a weekly engineering update", intuition=False)
+print(episode_id)
+```
 
-# Read the summary
-summary = ns.summary.read(episode_id)
-print(f"Success: {summary['metrics']['success']}")
+In Bash or Zsh, capture the ID and inspect the same episode.
 
-# Read the event timeline
-events = list(ns.events.read(episode_id))
-for event in events:
-    print(f"{event['phase']}: {event.get('payload', {})}")
+```bash
+EP_ID=$(uv run python demo.py)
+echo "$EP_ID"
+uv run noesis view "$EP_ID"
+uv run noesis insight "$EP_ID"
+uv run noesis artifacts verify "$EP_ID" --strict
+```
+
+The viewer shows the timeline and policy decisions. Verification checks the saved files against their manifest.
+
+## Read the results in Python
+
+Use the episode ID to retrieve the summary and events without rerunning the task.
+
+```bash
+uv run python - "$EP_ID" <<'PYTHON'
+import sys
+import noesis as ns
+
+episode_id = sys.argv[1]
+print(ns.summary.read(episode_id)["metrics"]["success"])
+for event in ns.events.read(episode_id):
+    print(event["phase"])
+PYTHON
 ```
 
 ## Inspect artifacts
 
-Every episode creates a structured artifact directory (written under `.noesis/episodes/` by default, relative to where you run the command):
+The 1.0.0 release writes this example to `runs/$EP_ID/` by default.
 
+| File | Contents |
+| --- | --- |
+| `events.jsonl` | Recorded phases, decisions, and actions |
+| `state.json` | Plan and outcomes |
+| `summary.json` | Metrics and run metadata |
+| `manifest.json` | File sizes and hashes |
+
+Use `uv run noesis list` to find recent episodes on 1.0.0.
+
+## Run from source
+
+The [Python API](/reference/python-api) and [CLI reference](/reference/cli) track the development branch. For tutorials that use `final.json`, `noesis ps`, or checkpoint and resume, start from the repository instead of the PyPI example.
+
+```bash
+git clone https://github.com/saraeloop/noesis.git
+cd noesis
+uv sync
+uv run noesis ps --limit 5
 ```
-.noesis/episodes/
-  ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C/   # episode id (ULID)
-    summary.json                  # metrics + rollups (written when the run seals)
-    state.json                    # final state snapshot
-    events.jsonl                  # append-only timeline
-    final.json                    # seal marker
-    manifest.json                 # SHA-256 + size ledger
-    learn.jsonl                   # optional learning payloads
-.noesis/index/                    # best-effort EpisodeIndex (ttl_days=30)
-```
 
-The `.noesis/index/` catalog is written on a best-effort basis at the end of **terminal** runs and may be missing (for example, if indexing fails due to permissions). Paused runs have no `summary.json` / `final.json` yet.
-
-<Tip>
-Use `jq` for pretty-printing JSON artifacts: `cat .noesis/episodes/ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C/summary.json | jq .`
-
-To change the artifact location, set `NOESIS_RUNS_DIR` to a path ending in `.noesis/episodes` (default `./.noesis/episodes`) or in Python call `ns.set(runs_dir="./.noesis/episodes")`. A new workspace path resolves to `{runs_dir}/.noesis/episodes`.
-</Tip>
+Run commands from the checkout with `uv run`. The development runtime stores episodes under `.noesis/episodes/<episode_id>/` by default. Terminal runs include `final.json`. A paused run keeps its state and checkpoint until it terminates. See [Artifacts](/explanation/artifacts) for the full layout.
 
 ## What's next?
 

@@ -3,16 +3,15 @@ title: "Python API"
 description: "Complete reference for the Noēsis Python package."
 ---
 
-Install from source while the PyPI release is pending:
+Install the [PyPI release](/quickstart) with `uv add noesis-core` or `pip install noesis-core`. Both provide the same Python import.
 
-```bash
-git clone https://github.com/saraeloop/noesis.git
-cd noesis
-uv tool install .
-# or: pipx install .
+```python
+import noesis as ns
 ```
 
-When PyPI is live, use `uv add noesis` or `pip install noesis`. Import as `import noesis as ns`.
+<Note>
+This reference tracks `main`. For workspace verification, processes, or checkpoint and resume, follow [Run from source](/quickstart#run-from-source). The 1.0.0 release has a smaller API.
+</Note>
 
 ## Core functions
 
