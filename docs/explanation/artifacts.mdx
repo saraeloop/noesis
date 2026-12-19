@@ -8,19 +8,32 @@ Every Noēsis episode produces a set of structured artifacts that capture the co
 ## Artifact structure
 
 ```
-.noesis/episodes/
-  <label>/                     # e.g., "demo", "production"
-    <episode_id>/              # e.g., "ep_20251108_120000_abc123_def4_s0"
-      events.jsonl             # cognitive event timeline with lineage
-      summary.json             # metrics and KPIs (insight.metrics)
-      state.json               # plan, beliefs, memory, outcomes
-      manifest.json            # SHA-256 catalog + optional HMAC
-      learn.jsonl              # learning signals (optional)
-      prompts.jsonl            # prompt provenance (opt-in, ADR-005)
+.noesis/
+  episodes/
+    ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C/   # episode id (ULID)
+      events.jsonl                    # cognitive event timeline with lineage
+      state.json                      # plan, beliefs, memory, outcomes
+      summary.json                    # metrics and KPIs (written on seal)
+      final.json                      # seal marker (schema final/2.0.0)
+      manifest.json                   # SHA-256 catalog including final.json
+      learn.jsonl                     # learning signals (optional)
+      prompts.jsonl                   # prompt provenance (opt-in, ADR-005)
+      checkpoints/                    # present while the run is paused
+        chk_.../checkpoint.json
+  index/                              # best-effort EpisodeIndex (ttl_days=30)
+  processes/                          # process registry
 ```
 
+Episode directories are **flat**: `.noesis/episodes/ep_<ULID>/`. There is no `<label>/` nesting. `label` is not an `ns.set()` config key.
+
+Paused runs (for example enforce veto with `governance_pause_on_veto=True`) write `events.jsonl`, `state.json`, `checkpoints/`, and any available learning records, but not `summary.json`, `final.json`, or `manifest.json` until the run terminates.
+
 <Info>
-**Episode IDs** use ULID format (monotonic, sortable, 48-bit timestamp + 80-bit entropy). **Directive and governance IDs** use deterministic UUIDv5 for reproducible lineage tracking.
+**Episode IDs** are `ep_` plus a 26-character Crockford ULID (48-bit timestamp + 80-bit entropy).
+
+By default, the runtime derives `directive_id` (`dir-…`) and `governance_id` (`gov-…`) from content. Identical results can share an ID across episodes. The episode runner generates `legacy_directive_id` and `decision_id` as deterministic UUIDv5 values scoped to the episode.
+
+For `action_candidate_id`, the runtime preserves a nonempty ID supplied by the caller. Otherwise it generates a UUIDv5 from the episode ID and the candidate's canonical JSON. Treat the ID as a string when matching events.
 </Info>
 
 ## summary.json
@@ -32,7 +45,7 @@ The summary captures episode outcomes, metrics, and cross-references.
 ```json
 {
   "schema_version": "1.3.0",
-  "episode_id": "ep_2024_abc123_s0",
+  "episode_id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
   "task": "Draft release notes for v1.2.0",
   "seed": 42,
   "started_at": "2024-01-15T10:30:00Z",
@@ -100,7 +113,8 @@ The summary captures episode outcomes, metrics, and cross-references.
 ```python
 import noesis as ns
 
-episode_id = ns.last()
+from noesis.io import last
+episode_id = last()
 summary = ns.summary.read(episode_id)
 
 print(f"Task: {summary['task']}")
@@ -119,7 +133,7 @@ The state captures the cognitive context at the end of the episode.
   "version": "1.0",
   "state_schema_version": "1.0.0",
   "episode": {
-    "id": "ep_2024_abc123_s0",
+    "id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
     "seed": 0,
     "adapter": "baseline",
     "started_at": "2024-01-15T10:30:00Z",
@@ -222,8 +236,14 @@ The state captures the cognitive context at the end of the episode.
 ```python
 import noesis as ns
 
-episode_id = ns.last()
-state = ns.state.read(episode_id)
+from noesis.io import last
+episode_id = last()
+from pathlib import Path
+import json
+from noesis.io import paths
+
+state_path = Path(paths(episode_id)["dir"]) / "state.json"
+state = json.loads(state_path.read_text(encoding="utf-8"))
 
 print(f"Goal: {state['goal']['task']}")
 print(f"Steps: {len(state['plan']['steps'])}")
@@ -309,7 +329,8 @@ The `phase` field stores the phase emitted into the trace.
 ```python
 import noesis as ns
 
-episode_id = ns.last()
+from noesis.io import last
+episode_id = last()
 events = list(ns.events.read(episode_id))
 
 # Filter by phase
@@ -334,6 +355,20 @@ noesis events ep_abc123 --phase act
 noesis events ep_abc123 -j | jq '.[] | select(.phase == "plan")'
 ```
 
+## final.json
+
+An episode with `final.json` is sealed. Check [the final marker](/reference/final)
+for the terminal outcome, verification status, process ID and run index.
+A second attempt to seal the run raises `ImmutabilityError`.
+
+## Checkpoints and tool approvals
+
+A paused run stores its resume anchor in `checkpoints/<checkpoint_id>/checkpoint.json`.
+For an approval-gated tool, inspect the prepared draft, decision and idempotency
+records under `tool_invocations/`. See the [adapter runbook](/guides/integrate-adapters#operational-runbook-inspect-and-resume-pending-drafts)
+before resuming. The checkpoint identifies where to continue. The decision
+authorizes a specific draft.
+
 ## manifest.json
 
 The manifest provides integrity verification for all artifacts with SHA-256 hashes and optional signatures.
@@ -343,12 +378,13 @@ The manifest provides integrity verification for all artifacts with SHA-256 hash
 ```json
 {
   "schema_version": "manifest/1.0",
-  "episode_id": "ep_2024_abc123_s0",
+  "episode_id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
   "created_at": "2024-01-15T10:30:05Z",
   "files": [
     {"name": "summary.json", "sha256": "sha256:abc123...", "size_bytes": 1234, "kind": "summary"},
     {"name": "state.json", "sha256": "sha256:def456...", "size_bytes": 5678, "kind": "state"},
-    {"name": "events.jsonl", "sha256": "sha256:ghi789...", "size_bytes": 9012, "kind": "events"}
+    {"name": "events.jsonl", "sha256": "sha256:ghi789...", "size_bytes": 9012, "kind": "events"},
+    {"name": "final.json", "sha256": "sha256:jkl012...", "size_bytes": 256, "kind": "attachment"}
   ],
   "signature": {
     "alg": "hs256",
@@ -383,43 +419,91 @@ from pathlib import Path
 
 
 def verify_manifest(episode_dir: Path) -> bool:
-    """Verify artifact integrity using manifest."""
-    manifest_path = episode_dir / "manifest.json"
-    
-    with open(manifest_path) as f:
-        manifest = json.load(f)
-    
-    for filename, info in manifest["files"].items():
-        file_path = episode_dir / filename
-        
-        # Check size
-        if file_path.stat().st_size != info["size"]:
+    """Verify artifact integrity using manifest.json `files` array."""
+    manifest = json.loads((episode_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    for info in manifest["files"]:
+        file_path = episode_dir / info["name"]
+        if file_path.stat().st_size != info["size_bytes"]:
             return False
-        
-        # Check hash
-        with open(file_path, "rb") as f:
-            actual_hash = hashlib.sha256(f.read()).hexdigest()
-        
-        if actual_hash != info["sha256"]:
+        actual = "sha256:" + hashlib.sha256(file_path.read_bytes()).hexdigest()
+        if actual != info["sha256"]:
             return False
-    
+
     return True
 ```
 
+This example assumes a trusted manifest and checks file contents only. The loop matches the on-disk `files[]` shape (`name`, `sha256` with `sha256:` prefix, `size_bytes`).
+
 <Tip>
-JSON serialization uses `canonical_dumps()` with sorted keys for byte-identical output, ensuring consistent hashes across runs.
+JSON serialization uses `canonical_dumps()` with sorted keys to make serialization deterministic for identical inputs.
 </Tip>
 
 ## learn.jsonl (optional)
 
-Learning signals are stored separately when the learn phase emits proposals.
+Learning proposals are stored separately from the event timeline. Each
+non-empty line is a `learn/1.0` record ([JSON schema](/schema/learn/1.0.0.json))
+that links back to an existing event.
 
 ### Schema
 
 ```json
-{"proposal_id": "prop_1", "type": "threshold", "target": "veto_confidence", "suggested_value": 0.8}
-{"proposal_id": "prop_2", "type": "memory", "key": "pattern_detected", "value": "sql_injection_attempt"}
+{
+  "schema_version": "learn/1.0",
+  "id": "SafetyPolicy:ep_2024_abc123_s0",
+  "episode_id": "ep_2024_abc123_s0",
+  "agent_id": "SafetyPolicy",
+  "caused_by": "evt_terminate123",
+  "timestamp": "2024-01-15T10:30:05Z",
+  "payload": {
+    "id": "SafetyPolicy:ep_2024_abc123_s0",
+    "policy_id": "SafetyPolicy",
+    "basis": {
+      "success": 0,
+      "reasons": ["policy veto"],
+      "latencies": {},
+      "counts": {"plan": 1, "act": 0, "reflect": 1}
+    },
+    "proposal": [
+      {
+        "proposal_id": "SafetyPolicy:ep_2024_abc123_s0:direction_min_confidence:0.8",
+        "policy_version": "1.0",
+        "kind": "threshold_tune",
+        "target": {
+          "path": "direction_min_confidence",
+          "from": 0.75,
+          "to": 0.8
+        },
+        "rationale": "Increase direction minimum confidence after veto.",
+        "evidence_ids": ["ep_2024_abc123_s0"],
+        "score_fn": "heuristic:veto_rate",
+        "score": 1.0,
+        "confidence": 1.0,
+        "status": "approved",
+        "metadata": {
+          "scorer": "heuristic:veto_rate",
+          "veto_rate": 1.0,
+          "direction_events": 1
+        },
+        "accepted": false
+      }
+    ],
+    "applied": false,
+    "scope": "policy",
+    "approval": "approved"
+  }
+}
 ```
+
+`caused_by` is mandatory at the runtime persistence boundary even though the
+`learn/1.0` schema permits extension fields. It must identify an upstream
+record in the same episode's `events.jsonl`. `persist_episode_learning(...)`
+raises `MissingCausalLinkError` before creating `learn.jsonl` when this value
+is empty.
+
+An enabled learning pass can produce no proposals. In that case,
+`learn.jsonl` may be absent or empty and the corresponding `learn` event has
+an empty `proposal_ids` array.
 
 ### Reading learn signals
 
@@ -428,13 +512,25 @@ import json
 from pathlib import Path
 
 learn_path = Path(f".noesis/episodes/{episode_id}/learn.jsonl")
+events_path = learn_path.with_name("events.jsonl")
 
 if learn_path.exists():
-    with open(learn_path) as f:
-        proposals = [json.loads(line) for line in f]
-    
-    for p in proposals:
-        print(f"Proposal: {p['type']} -> {p.get('target', p.get('key'))}")
+    records = [
+        json.loads(line)
+        for line in learn_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    events_by_id = {
+        event["id"]: event
+        for line in events_path.read_text(encoding="utf-8").splitlines()
+        if (event := json.loads(line)).get("id")
+    }
+
+    for record in records:
+        parent = events_by_id.get(record["caused_by"])
+        if parent is None:
+            raise ValueError(f"Missing causal event for learn record {record['id']}")
+        print(record["id"], parent["phase"], record["payload"]["approval"])
 ```
 
 ## prompts.jsonl (opt-in)
@@ -457,7 +553,7 @@ When prompt provenance is enabled (ADR-005, experimental), all prompts are recor
 ```
 
 <Warning>
-**Experimental feature (ADR-005)**: Enable prompt logging carefully—prompts may contain sensitive data. Use `ns.set(log_prompts=True)` only when needed for debugging or compliance.
+**Experimental feature (ADR-005)**: Enable prompt logging carefully—prompts may contain sensitive data. Use `ns.set(prompt_provenance_enabled=True)` (not `log_prompts`) only when needed for debugging or compliance.
 </Warning>
 
 ### Use cases
@@ -474,36 +570,30 @@ When prompt provenance is enabled (ADR-005, experimental), all prompts are recor
 ```python
 import noesis as ns
 
-# Set custom runs directory
-ns.set(runs_dir="./my-runs")
+# Default: ./.noesis/episodes
+ns.set(runs_dir="./.noesis/episodes")
 
 # Or via environment
-# NOESIS_RUNS_DIR=./my-runs
+# NOESIS_RUNS_DIR=./.noesis/episodes
 ```
 
-### Labels
+Use a path ending in `.noesis/episodes` for the episodes directory or `.noesis` for the storage root. A new custom workspace path resolves to `{runs_dir}/.noesis/episodes`. See [shared storage](/guides/configure-shared-storage) for the operational pitfall.
 
-Organize episodes with labels:
-
-```python
-import noesis as ns
-
-ns.set(label="production")
-# Artifacts go to .noesis/episodes/production/ep_.../
-
-ns.set(label="staging")
-# Artifacts go to .noesis/episodes/staging/ep_.../
-```
+Group runs with `ns.run(..., process="...")` / `noesis run --process` and `tags=`, not a layout label.
 
 ### Retention
 
-Control artifact retention:
+The runtime index lives at `.noesis/index/` (`layout.index_dir`) with `ttl_days=30`. Index writes are best-effort and must not fail the run.
 
 ```python
 from noesis.episode import EpisodeIndex
+from pathlib import Path
+import noesis as ns
+from noesis.runtime.paths import resolve_noesis_paths
 
-store = EpisodeIndex("./.noesis/episodes/_episodes", ttl_days=14)
-store.vacuum()  # Remove episodes older than 14 days
+layout = resolve_noesis_paths(workspace=None, runs_dir=Path(ns.get()["runs_dir"]))
+store = EpisodeIndex(layout.index_dir, ttl_days=30)
+store.vacuum()
 ```
 
 ## Best practices
