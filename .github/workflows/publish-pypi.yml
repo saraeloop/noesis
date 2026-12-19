@@ -1,0 +1,111 @@
+name: Publish noesis-core 1.0.0
+
+on: workflow_dispatch
+
+permissions: {}
+
+concurrency:
+  group: publish-noesis-core-1.0.0
+  cancel-in-progress: false
+
+env:
+  # The original v1.0.0 tag predates the packaging and governance viewer fixes.
+  RELEASE_SHA: 8d604e57bbc9335f49c62b39b8b481969b70cadf
+  SHA256SUMS: |
+    762f0b433d4afa4bc3229a509256f8291f5f5bfe7a7fbc93a27fb0104225409e  dist/noesis_core-1.0.0-py3-none-any.whl
+    7a245ac79faaf126ea9e40fc66b45bbe610dff3961696d8b0e04f1719112090c  dist/noesis_core-1.0.0.tar.gz
+
+jobs:
+  build:
+    if: github.repository == 'saraeloop/noesis' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+          path: release
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.12'
+      - name: Rebuild and verify the approved distributions
+        shell: bash
+        run: |
+          test "$(git -C release rev-parse HEAD)" = "$RELEASE_SHA"
+          mkdir source
+          git -C release archive HEAD | tar -xf - -C source
+          python -m pip install build==1.6.1 hatchling==1.33.0 twine==7.0.0
+          python -m build --no-isolation --outdir dist source
+          sha256sum --check --strict <<< "$SHA256SUMS"
+          python -m twine check --strict dist/*
+      - name: Smoke test the installed CLI and strict governance viewer
+        shell: bash
+        env:
+          NOESIS_PLANNER: meta
+          NOESIS_RUNS_DIR: ${{ runner.temp }}/runs
+        run: |
+          python -m venv smoke
+          source smoke/bin/activate
+          python -m pip install dist/noesis_core-1.0.0-py3-none-any.whl
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          python -c 'import noesis; assert noesis.__version__ == "v1.0.0"'
+          noesis version --json | jq -e '.core == "v1.0.0"'
+          episode=$(noesis run Hello --json | jq -er '.episode_id')
+          folder="$NOESIS_RUNS_DIR/$episode"
+          noesis view "$folder" --fail-on-invalid --json | jq -e '.validation == []'
+          noesis artifacts verify "$folder" --strict --json | jq -e '.status == "ok"'
+          cp -R "$folder" malformed
+          jq -c 'if .phase == "governance" then del(.payload.decision) else . end' \
+            "$folder/events.jsonl" > malformed/events.jsonl
+          rc=0
+          noesis view malformed --fail-on-invalid > result.txt || rc=$?
+          test "$rc" = 1
+          grep -F payload.decision result.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: noesis-core-1.0.0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/noesis_core-1.0.0-py3-none-any.whl
+            dist/noesis_core-1.0.0.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: github.repository == 'saraeloop/noesis' && github.ref == 'refs/heads/main' && github.ref_protected && needs.build.outputs.artifact-id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/noesis-core/1.0.0/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
+          path: dist
+          digest-mismatch: error
+      - name: Verify both files again and require an unused version
+        shell: bash
+        run: |
+          shopt -s dotglob nullglob
+          files=(dist/*)
+          test "${#files[@]}" = 2
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]]
+          done
+          sha256sum --check --strict <<< "$SHA256SUMS"
+          curl -fsS https://pypi.org/pypi/noesis-core/json |
+            jq -e '.info.name == "noesis-core" and (.releases | type == "object" and (has("1.0.0") | not))'
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true
