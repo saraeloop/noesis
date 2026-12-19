@@ -415,14 +415,22 @@ episode_id = ns.run(
 ```
 
 <Info>
-Global configuration (via `ns.set()`) applies to all episodes. Per-call parameters like `seed`, `tags`, `process`, and `intuition` are set at run time, not via `ns.set()`.
+By default, `ns.set()` updates the current session. Use `context=` to target a specific runtime context. Pass `seed`, `tags`, `process`, and `intuition` directly to `ns.run()` or `ns.solve()` for each episode.
 </Info>
 
-## Keys that are **not** configuration
+## Runtime overrides and unknown keys
 
-`ns.set()` only accepts `ALLOWED_CONFIG_KEYS` (`noesis/domain/config/settings.py`). Unknown names raise `ValueError`.
+`ns.set()` handles three process-wide overrides before it validates configuration.
+These values stay out of `ns.get()`, even when you pass `context=`. Pass `None`
+to clear an override.
 
-These are **not** config keys:
+- `shell_executor` and `adapter_executor` register callables for `ns.governed_act()`.
+- `governance_policy` stores a `PreActGovernor` instance in the registry. The
+  default episode runner still creates its own governor when governance is enabled.
+
+The default configuration provider checks the remaining settings against
+`ALLOWED_CONFIG_KEYS` in `noesis/domain/config/settings.py`. The following calls
+raise `ValueError`.
 
 | Attempt | What to use instead |
 | --- | --- |

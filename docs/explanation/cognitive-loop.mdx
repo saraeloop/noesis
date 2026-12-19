@@ -152,11 +152,10 @@ The **plan** phase decides what actions to take.
 
 ## Act
 
-The **act** phase executes the planned actions.
+The **act** phase records individual actions and can also emit a summary of the phase.
 
-**Purpose**: Log every tool or adapter invocation with inputs and outcomes.
+**What an individual action records**
 
-**What gets recorded**:
 - Action identity (`action_id`, `kind`, `tool`)
 - Input excerpt and status (`outcome`, `result_status`)
 - Optional execution context (`step_id`, provenance, artifacts, `x-` extensions)
@@ -168,8 +167,10 @@ The **act** phase executes the planned actions.
 ```json
 {
   "phase": "act",
+  "timestamp": "2024-01-15T10:30:02Z",
   "payload": {
     "action_id": "act-1",
+    "action_candidate_id": "8f5b5f4d-2d9a-5f1f-a5f7-6f20b8f0a4c8",
     "kind": "tool",
     "tool": "adapter:demo",
     "input_excerpt": "CHANGELOG.md",
@@ -189,17 +190,20 @@ The **act** phase executes the planned actions.
   "metrics": {
     "started_at": "2024-01-15T10:30:01Z",
     "completed_at": "2024-01-15T10:30:02Z",
-    "duration_ms": 1200
+    "duration_ms": 1000
   }
 }
 ```
 
-When governance/action-candidate flow is active, act events are causally linked
-to governance through `caused_by`, include the accepted
-`action_candidate_id`, and align state action timestamps with the act event
-timestamp.
+For an action with `payload.action_candidate_id`, match that ID to the proposed
+action and follow `caused_by` to the governance event when present. Match
+`payload.action_id` to the record's `id` in `state.json` under `outcomes.actions`. Its `timestamp`
+matches the individual event's `timestamp` and `metrics.completed_at`.
 
-**Why it matters**: You get a measurable execution history instead of guesswork about what happened.
+The same episode can include an `act` event with `payload.synthetic: true`.
+This summarizes the phase, so exclude it when counting calls. It has no
+`action_candidate_id`, and its `caused_by` can point to the plan or direction
+event.
 
 ## Reflect
 
@@ -337,7 +341,7 @@ The **direction** phase applies policy-driven plan mutations when enabled.
 **Purpose**: Allow policies to modify the plan before execution based on intuition signals.
 
 **What gets recorded**:
-- Directive ID (deterministic UUIDv5 for lineage)
+- Stable directive ID (`dir-` prefix)
 - Status (applied, blocked, skipped)
 - Diffs showing what changed
 - Policy information
@@ -349,7 +353,7 @@ The **direction** phase applies policy-driven plan mutations when enabled.
   "phase": "direction",
   "payload": {
     "schema_version": "1.2.0",
-    "directive_id": "dir_abc123",
+    "directive_id": "dir-a24ee6da899541ee3da3064f",
     "status": "applied",
     "reason": "heuristic-adjustment",
     "diff": [
@@ -427,7 +431,7 @@ The **governance** phase is a critical gate that audits actions before execution
 **Purpose**: Enforce pre-action policies and provide audit trails for compliance.
 
 **What gets recorded**:
-- Governance ID (deterministic UUIDv5)
+- Stable governance ID (`gov-` prefix) and separate decision ID
 - Decision (allow, audit, veto)
 - Rule that triggered the decision
 - Confidence score
@@ -440,8 +444,8 @@ The **governance** phase is a critical gate that audits actions before execution
   "phase": "governance",
   "payload": {
     "schema_version": "1.1.0",
-    "governance_id": "gov_def456",
-    "decision_id": "dec_789",
+    "governance_id": "gov-bb3bab9618423ed4c2b23928",
+    "decision_id": "a5a4ecc3-f2f5-55fd-8a78-da16799f00f9",
     "decision": "allow",
     "rule_id": "rules.allow.default",
     "score": 0.95,
