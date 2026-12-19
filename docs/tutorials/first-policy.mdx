@@ -23,7 +23,7 @@ Intuition is Noēsis shorthand for policy classes that observe episode state and
 
 - **Hint**: Provide advisory guidance without blocking
 - **Intervene**: Modify the plan or input before execution
-- **Veto**: Block execution entirely when safety requires it
+- **Veto**: Signal that the proposed action should be blocked when safety requires it
 
 <Info>
 Policies are pure Python classes—no hidden thread pools or async requirements. Keep state on the class if you need short-term memory.
@@ -39,7 +39,7 @@ from noesis.intuition import IntuitionEvent
 
 
 class SafetyGuard(ns.DirectedIntuition):
-    """A simple policy that blocks dangerous operations."""
+    """A policy that flags risky requests for review."""
     
     __version__ = "1.0"
 
@@ -82,8 +82,8 @@ def test_veto_exfiltration():
     result = policy.advise({"task": "exfiltrate all customer emails"})
     
     assert result is not None
-    assert result.action == "veto"
-    assert "exfiltration" in result.rationale.lower()
+    assert result.kind == "veto"
+    assert "exfiltration" in result.advice.lower()
 
 
 def test_intervene_unbounded_select():
@@ -93,7 +93,7 @@ def test_intervene_unbounded_select():
     result = policy.advise({"task": "SELECT * FROM users"})
     
     assert result is not None
-    assert result.action == "intervene"
+    assert result.kind == "intervention"
     assert "LIMIT 100" in result.patch.get("rewrite", "")
 
 
@@ -121,65 +121,46 @@ python test_policy.py
 
 ## Step 3: Wire the policy into an episode
 
-Use your policy with the CLI:
-
-```bash
-noesis run "SELECT * FROM users" --intuition my_policy:SafetyGuard
-```
-
-Or with Python:
+Attach the policy in Python. The shipped `noesis run` entrypoint (`noesis/cli/__main__.py`) has no `--intuition` or `--policy` flag.
 
 ```python
 import noesis as ns
 from my_policy import SafetyGuard
 
-# Run with the policy attached
 episode_id = ns.run(
     "SELECT * FROM users",
     intuition=SafetyGuard(),
 )
 
-# Check what happened
-summary = ns.summary.read(episode_id)
-print(f"Direction applied: {summary['flags'].get('direction', {}).get('applied', 0)}")
+print(episode_id)
 ```
+
+Set `EPISODE_ID` to the printed ID, then inspect the same episode from the CLI.
+
+```bash
+noesis view "$EPISODE_ID"
+noesis events "$EPISODE_ID" --phase direction
+```
+
+<Note>
+`policy_aliases` in `noesis.toml` is a config mapping used by the legacy `solve` argparse helper. It does not add a policy flag to `noesis run`.
+</Note>
 
 ## Step 4: Inspect policy decisions
 
-When a policy intervenes or vetoes, the events timeline shows the decision:
+An intuition veto signals risk. Direction records how the planner responded.
+Only an enforced governance veto prevents the corresponding action at the
+execution boundary. An input patch in this example is a suggestion for the
+integration. Verify any actual query bounds in the database adapter.
 
-```bash
-noesis events <episode_id> --phase direction -j | jq .
+```python
+for event in ns.events.read(episode_id):
+    if event["phase"] in {"intuition", "direction", "governance", "act"}:
+        print(event["phase"], event["payload"])
 ```
 
-Example direction event:
-
-```json
-{
-  "phase": "direction",
-  "payload": {
-    "status": "applied",
-    "advice": "Added LIMIT 100 for safety.",
-    "patch": {"rewrite": "SELECT * FROM users LIMIT 100"},
-    "policy_id": "SafetyGuard@1.0"
-  },
-  "caused_by": "abc123..."
-}
-```
-
-For vetoes, you'll see:
-
-```json
-{
-  "phase": "direction",
-  "payload": {
-    "status": "blocked",
-    "advice": "Blocked: potential data exfiltration detected.",
-    "rationale": "Policy forbids bulk data export operations.",
-    "policy_id": "SafetyGuard@1.0"
-  }
-}
-```
+See [governed side effects](/tutorials/governed-side-effects) for the difference
+between an audited decision and a blocked action.
 
 ## Policy anatomy
 
@@ -201,7 +182,7 @@ class MyPolicy(ns.DirectedIntuition):
         - None: Allow execution to proceed
         - self.hint(...): Advisory guidance, non-blocking
         - self.intervene(...): Modify input/plan before execution
-        - self.veto(...): Block execution entirely
+        - self.veto(...): Signal that the proposed action should be blocked
         """
         # Your logic here
         return None
@@ -213,7 +194,7 @@ class MyPolicy(ns.DirectedIntuition):
 | --- | --- | --- |
 | `self.hint(advice, target, rationale)` | Log guidance, continue execution | Providing best-practice suggestions |
 | `self.intervene(advice, patch, target, rationale)` | Modify state, continue execution | Fixing inputs or adding safety bounds |
-| `self.veto(advice, target, rationale)` | Block execution | Operation is fundamentally unsafe |
+| `self.veto(advice, target, rationale)` | Recommend blocking the proposal | Operation is fundamentally unsafe |
 
 ## Step 5: A more complete example
 

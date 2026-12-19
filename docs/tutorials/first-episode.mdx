@@ -14,7 +14,7 @@ This tutorial takes you through creating your first Noēsis episode and understa
 
 ## Prerequisites
 
-- Noēsis installed (`uv add noesis` or `pip install noesis`)
+- Noēsis installed in the active Python environment (run `pip install .` from the repository root)
 - A terminal with access to the `noesis` command
 - Optionally, `jq` for pretty-printing JSON
 
@@ -143,7 +143,9 @@ Or in Python:
 ```python
 import noesis as ns
 
-episode_id = ns.last()  # Get most recent episode
+from noesis.io import last
+
+episode_id = last()  # Most recent episode with a summary
 summary = ns.summary.read(episode_id)
 
 metrics = summary.get("metrics", {})

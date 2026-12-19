@@ -28,9 +28,13 @@ Every event follows this base structure:
 ```json
 {
   "id": "evt_abc123",
+  "timestamp": "2024-01-15T10:30:00.512Z",
+  "episode_id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
   "phase": "plan",
-  "agent_id": "meta_planner",
-  "payload": { ... },
+  "agent_id": "planner.minimal",
+  "payload": {
+    "steps": ["detect:Collect context"]
+  },
   "evidence_ids": ["event:observe:1"],
   "metrics": {
     "started_at": "2024-01-15T10:30:00.500Z",
@@ -45,6 +49,14 @@ Every event follows this base structure:
 Unique event identifier.
 </ResponseField>
 
+<ResponseField name="timestamp" type="string" required>
+ISO 8601 event timestamp.
+</ResponseField>
+
+<ResponseField name="episode_id" type="string" required>
+Episode identifier for the run that owns this trace record.
+</ResponseField>
+
 <ResponseField name="phase" type="string" required>
 Event phase. Canonical values: `start`, `observe`, `interpret`, `plan`, `direction`, `governance`, `action_candidate`, `act`, `reflect`, `learn`, `runtime`, `terminate`, `insight`, `memory`, `intuition`, `reason`, `error`. Extensions may emit additional phases.
 </ResponseField>
@@ -57,12 +69,16 @@ Subtype for `phase="runtime"` events (for example `run.interrupt`, `run.checkpoi
 Identifier of the component that emitted the event.
 </ResponseField>
 
+<ResponseField name="faculty" type="string">
+Faculty marker automatically added for faculty phases: `intuition`, `direction`, `governance`, or `insight`.
+</ResponseField>
+
 <ResponseField name="payload" type="object" required>
 Phase-specific payload data.
 </ResponseField>
 
-<ResponseField name="evidence_ids" type="array">
-Optional evidence references carried forward into the event record.
+<ResponseField name="evidence_ids" type="array" required>
+Evidence references carried forward into the event record. Use an empty array when no evidence applies.
 </ResponseField>
 
 <ResponseField name="metrics" type="object">
@@ -86,6 +102,26 @@ Timing metrics for the event.
 <ResponseField name="caused_by" type="string">
 ID of the event that caused this one (for lineage tracking).
 </ResponseField>
+
+### Emission constraints
+
+Runtime writers validate the persisted record, not just the caller input:
+
+- `write_event()` adds `id` when omitted, but every stored event has an `id`.
+- `event.timestamp` must be an ISO 8601 string. When `metrics.completed_at` is present, the runtime aligns `event.timestamp` to that value.
+- Event timestamps cannot move backward. Non-metric events are clamped to the prior timestamp; metric-bearing events older than the prior event fail validation.
+- `metrics`, when present, must include `started_at`, `completed_at`, and numeric `duration_ms`.
+- Faculty phases (`intuition`, `direction`, `governance`, `insight`) receive a matching top-level `faculty` field.
+- Runtime lifecycle records use `phase="runtime"`, require `event_type`, and require `payload.status`.
+
+Common validation failures:
+
+| Symptom | Likely cause |
+| --- | --- |
+| `event missing required keys` | Missing `timestamp`, `episode_id`, `phase`, `payload`, or `evidence_ids` |
+| `event.payload must be a dict` | Payload was serialized as a string/list instead of an object |
+| `event.metrics is missing ...` | Metrics object omitted `started_at`, `completed_at`, or `duration_ms` |
+| `runtime events require event_type` | A lifecycle/projection event used `phase="runtime"` without a subtype |
 
 ## Event phases
 
@@ -320,15 +356,15 @@ Optional planner rationale.
 
 ### direction
 
-Records policy directives (meta mode only).
+Records plan steering or a blocked action.
 
 ```json
 {
   "phase": "direction",
   "payload": {
     "schema_version": "1.2.0",
-    "directive_id": "dir_abc123",
-    "legacy_directive_id": "11111111-1111-1111-1111-111111111111",
+    "directive_id": "dir-586b69b936168b2cb06001eb",
+    "legacy_directive_id": "824fcc59-7823-5316-b33a-8615947aac17",
     "steps": ["meta:start", "intuition:risk-review"],
     "status": "applied",
     "reason": "heuristic-adjustment",
@@ -364,8 +400,8 @@ Direction schema version (`1.2.0` at time of writing).
 Stable directive identifier derived from content.
 </ResponseField>
 
-<ResponseField name="payload.legacy_directive_id" type="string">
-Legacy UUID retained for compatibility.
+<ResponseField name="payload.legacy_directive_id" type="string" required>
+The episode runner generates this compatibility UUIDv5 from the episode ID, step index, and directive rule.
 </ResponseField>
 
 <ResponseField name="payload.status" type="string" required>
@@ -408,32 +444,130 @@ Optional steering carry-over: `normal`, `elevated`, `strict`.
 Evidence propagated from intuition (`payload.evidence_ids` mirrors this when set).
 </ResponseField>
 
+### action_candidate
+
+Records the side effect the runtime is about to evaluate before any OS-boundary
+adapter or tool invocation executes.
+
+```json
+{
+  "phase": "action_candidate",
+  "payload": {
+    "schema_version": "action_candidate/1.0.0",
+    "action_candidate_id": "8f5b5f4d-2d9a-5f1f-a5f7-6f20b8f0a4c8",
+    "kind": "adapter",
+    "payload": {
+      "adapter_label": "adapter:core.minimal",
+      "goal": "Draft release notes",
+      "plan_step_id": "step-2"
+    },
+    "state_ref": "state.json",
+    "state_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "redaction": {
+      "mode": "hash_only",
+      "policy_id": "redact.default",
+      "policy_version": "1.0.0",
+      "field_rules": {}
+    },
+    "provenance": {
+      "plan_step_id": "step-2",
+      "adapter": "adapter:core.minimal"
+    },
+    "risk_tags": ["destructive_fs"]
+  },
+  "caused_by": "direction_event_id"
+}
+```
+
+<ResponseField name="payload.schema_version" type="string" required>
+Action-candidate schema version (`action_candidate/1.0.0` at time of writing).
+</ResponseField>
+
+<ResponseField name="payload.action_candidate_id" type="string" required>
+Stable candidate identifier. If callers do not supply one, the runtime derives it
+from the episode ID and canonical candidate payload.
+</ResponseField>
+
+<ResponseField name="payload.kind" type="string" required>
+Side-effect class, such as `adapter`, `tool`, or a tool-contract name.
+</ResponseField>
+
+<ResponseField name="payload.payload" type="object" required>
+Normalized side-effect input that governance evaluates. Sensitive fields should
+already be represented according to `payload.redaction`.
+</ResponseField>
+
+<ResponseField name="payload.state_ref" type="string" required>
+Artifact reference for the state snapshot used to build the candidate. Runtime
+builders use `state.json`.
+</ResponseField>
+
+<ResponseField name="payload.state_hash" type="string" required>
+Hash of the state/candidate context in `sha256:<64 lowercase hex>` format.
+</ResponseField>
+
+<ResponseField name="payload.redaction" type="object" required>
+Redaction policy metadata with `mode`, `policy_id`, `policy_version`, and
+optional `field_rules`.
+</ResponseField>
+
+<ResponseField name="payload.provenance" type="object">
+Optional origin metadata, commonly the plan step ID and adapter/tool protocol.
+</ResponseField>
+
+<ResponseField name="payload.risk_tags" type="array">
+Optional policy tags used by governance and downstream audit tooling.
+</ResponseField>
+
+<Info>
+For allow decisions, audit decisions, and audit-mode vetoes, governance is caused
+by the `action_candidate` event and `act.payload.action_candidate_id` links
+execution back to the candidate. For an enforced veto, the trace emits
+`direction(status="blocked") → action_candidate → governance(decision="veto")`;
+no `act` event is emitted for that candidate.
+</Info>
+
 ### governance
 
-Records governance decisions (meta mode only).
+Records pre-action decisions when governance runs with either planner.
 
 ```json
 {
   "phase": "governance",
   "payload": {
-    "governance_id": "gov_def456",
-    "decision_id": "dec_789",
+    "schema_version": "1.1.0",
+    "governance_id": "gov-70446c7ecafc09806d5817ef",
+    "decision_id": "63542bfa-ddeb-5ba0-ad4b-fadd0844346b",
     "decision": "allow",
     "rule_id": "rules.allow.default",
-    "score": 0.95,
+    "score": 0.1,
+    "message": "",
     "policy_id": "governance.rules",
     "policy_version": "1.0.0",
     "policy_kind": "rules",
-    "details": {
-      "checked_rules": ["rule1", "rule2"],
-      "matched_rule": "rule1"
-    }
-  }
+    "mode": "enforce",
+    "failure_policy": "fail_closed",
+    "enforced": false,
+    "details": {"goal": "Draft release notes"}
+  },
+  "caused_by": "action_candidate_event_id"
 }
 ```
 
 <ResponseField name="payload.governance_id" type="string" required>
-Unique governance event identifier.
+Stable identifier derived from the governance result. Use the event's top-level `id` to identify an individual occurrence.
+</ResponseField>
+
+<ResponseField name="payload.decision_id" type="string" required>
+The runtime generates a UUIDv5 from the episode ID and the rule ID, falling back to the policy ID or decision if the rule ID is empty.
+</ResponseField>
+
+<ResponseField name="payload.schema_version" type="string" required>
+Governance schema version (`1.1.0` at time of writing).
+</ResponseField>
+
+<ResponseField name="payload.decision_id" type="string" required>
+Stable runtime decision identifier.
 </ResponseField>
 
 <ResponseField name="payload.decision" type="string" required>
@@ -450,6 +584,30 @@ Confidence score for the decision (0-1).
 
 <ResponseField name="payload.policy_id" type="string" required>
 Governance policy identifier.
+</ResponseField>
+
+<ResponseField name="payload.policy_version" type="string" required>
+Governance policy version used for replay and compatibility diagnostics.
+</ResponseField>
+
+<ResponseField name="payload.policy_kind" type="string" required>
+Policy implementation kind: `llm`, `rules`, or `hybrid`.
+</ResponseField>
+
+<ResponseField name="payload.mode" type="string">
+Runtime governance mode: `off`, `audit`, or `enforce`.
+</ResponseField>
+
+<ResponseField name="payload.failure_policy" type="string">
+How governance errors are handled: `fail_open` or `fail_closed`.
+</ResponseField>
+
+<ResponseField name="payload.enforced" type="boolean" required>
+Whether this decision affected control flow. Enforced vetoes block execution.
+</ResponseField>
+
+<ResponseField name="payload.error" type="object">
+Structured error metadata when policy evaluation fails.
 </ResponseField>
 
 <ResponseField name="payload.details" type="object">
@@ -504,20 +662,18 @@ Compatibility status field for existing consumers.
 Canonical action status mirrored from state (`ok`, `error`, `vetoed`, etc.).
 </ResponseField>
 
-<ResponseField name="payload.outcome" type="string" required>
-Action outcome value.
-</ResponseField>
-
-<ResponseField name="payload.result_status" type="string">
-Canonical action status string from the action record (for example, `ok`).
-</ResponseField>
-
 <ResponseField name="payload.step_id" type="string">
 Plan step ID associated with this action.
 </ResponseField>
 
 <ResponseField name="payload.step_status" type="string">
 Resulting status for `payload.step_id`. This field is used to project final step status from `act` evidence.
+</ResponseField>
+
+<ResponseField name="payload.action_candidate_id" type="string">
+ID of the candidate evaluated before this side effect. Governed side effects use
+this to prove an `act` event descends from a prior `action_candidate` and
+governance decision.
 </ResponseField>
 
 <ResponseField name="payload.x-*" type="any">
@@ -583,46 +739,73 @@ Evaluation metrics.
 
 ### learn
 
-Captures learning signals for future episodes. The minimal validator expects the following keys; runners may add extra detail.
+Points from the event timeline to proposal records in `learn.jsonl`. The runtime
+links the event to the latest upstream event through `caused_by`.
 
 ```json
 {
+  "id": "evt_learn123",
   "phase": "learn",
   "payload": {
-    "policy_id": "policy:core.meta",
-    "basis": ["rules.veto.danger"],
-    "proposal": [],
-    "applied": false,
-    "scope": "episode"
-  }
+    "learn_path": "learn.jsonl",
+    "learn_schema": "learn/1.0",
+    "proposal_ids": ["SafetyPolicy:ep_2024_abc123_s0"],
+    "proposal_count": 1,
+    "applied": false
+  },
+  "caused_by": "evt_terminate123"
 }
 ```
 
-<ResponseField name="payload.policy_id" type="string" required>
-Policy that produced the learning signal.
+<ResponseField name="payload.learn_path" type="string" required>
+Relative path to the learning record stream. The runtime emits `learn.jsonl`.
 </ResponseField>
 
-<ResponseField name="payload.basis" type="array" required>
-Reasons or evidence that drove the learning update.
+<ResponseField name="payload.learn_schema" type="string" required>
+Schema identifier for records in the learning stream (`learn/1.0`).
 </ResponseField>
 
-<ResponseField name="payload.proposal" type="array" required>
-List of proposed updates (may be empty).
+<ResponseField name="payload.proposal_ids" type="array" required>
+IDs of proposal records persisted to `learn.jsonl`. This is empty when no
+proposal record was written.
 </ResponseField>
 
-<ResponseField name="payload.applied" type="boolean" required>
-Whether the proposed updates were applied.
+<ResponseField name="payload.proposal_count" type="integer" required>
+Number of proposals produced by this learning pass.
 </ResponseField>
 
-<ResponseField name="payload.scope" type="string" required>
-Update scope: `session`, `episode`, `policy`, `global`.
+<ResponseField name="payload.applied" type="boolean">
+Whether this learning pass applied at least one proposal.
 </ResponseField>
+
+<ResponseField name="caused_by" type="string">
+ID of the latest upstream event. Persisted proposal records repeat this value
+at the top level so consumers can join `learn.jsonl` back to `events.jsonl`.
+</ResponseField>
+
+<Note>
+The validator also accepts the legacy inline payload shape (`policy_id`,
+`basis`, `proposal`, and `scope`). Current runtime emission uses the artifact
+reference shape above.
+</Note>
 
 ### runtime (`run.*`)
 
 Runtime events share `phase="runtime"` and use `event_type` as the stable subtype.
 The current lifecycle family includes `run.interrupt`, `run.checkpoint`,
 `run.resume`, and `run.state_projection`.
+
+The runtime records these transitions in order for a normal pause and continuation.
+The event subtype appears in both `event_type` and `payload.kind`.
+
+| Event | Payload status | Additional evidence |
+| --- | --- | --- |
+| `run.interrupt` | `interrupted` | Optional `reason` for stopping |
+| `run.checkpoint` | `paused` | `checkpoint_id`, `checkpoint_path` and the prior event count in `event_offset` |
+| `run.resume` | `resuming` | Same checkpoint ID and offset, with `resume_strategy="same_run_id"` |
+
+A resume event alone does not prove that an action executed. Inspect subsequent
+actuation events and [check the persisted state](/reference/state#troubleshooting-projection-mismatches).
 
 `run.state_projection` is emitted whenever state is persisted so `state.json`
 outcome/link fields have explicit event evidence.
@@ -705,7 +888,7 @@ Total episode duration in milliseconds.
 Current phases: `start`, `observe`, `interpret`, `plan`, `direction`, `governance`, `action_candidate`, `act`, `reflect`, `learn`, `runtime`, `terminate`, `insight`, `memory`, `intuition`, `reason`, `error`.
 
 - Required: `start` kicks off every episode; `terminate` marks completion.
-- Typical loop: `observe` → `interpret` → `plan` → (`direction`/`governance` in meta mode) → `act` → `reflect` → (`learn` optionally).
+- Typical loop: `observe` → `interpret` → `plan` → optional `direction` and governed candidate checks → `act` → `reflect` → (`learn` optionally).
 - Optional tail: `insight` and `memory` may emit *after* `terminate` for scoring/persistence.
 - Partial order: phases follow the sequence above when present, but not every phase appears in every run.
 
@@ -762,7 +945,12 @@ from noesis.runtime.plan_projection import project_plan_state
 episode_id = "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C"
 events = list(ns.events.read(episode_id))
 projected = project_plan_state(events)
-state = ns.state.read(episode_id)
+from pathlib import Path
+import json
+from noesis.io import paths
+
+state_path = Path(paths(episode_id)["dir"]) / "state.json"
+state = json.loads(state_path.read_text(encoding="utf-8"))
 
 assert projected is not None
 assert projected.to_dict() == state["plan"]
