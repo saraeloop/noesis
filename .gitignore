@@ -24,7 +24,6 @@ htmlcov/
 .env
 
 # UV / Poetry / Pip
-uv.lock
 poetry.lock
 
 ### Node / Next.js (Docs)

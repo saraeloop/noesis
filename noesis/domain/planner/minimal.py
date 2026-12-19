@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
 
-from .interfaces import ActuationResult, Actuator, EventBus, Planner
+from .interfaces import ActuationResult, Actuator, EpisodeRequest, EventBus, Planner
 from ..faculties.intuition import IntuitionAssessment
 from ..state import (
     ActionRecord,

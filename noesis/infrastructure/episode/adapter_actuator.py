@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Sequence
 import inspect
 
-from noesis.domain.planner.interfaces import ActuationResult, Actuator, EventBus
+from noesis.domain.planner.interfaces import ActuationResult, Actuator, EpisodeRequest, EventBus
 from noesis.domain.state import NoesisState
 
 EXCERPT_IN_LEN: int = 120

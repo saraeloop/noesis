@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Dict, Iterable, List, MutableMapping, Sequence, Set
+from typing import Dict, Iterable, List, Mapping, MutableMapping, Sequence, Set
 
 try:
     import libcst as cst

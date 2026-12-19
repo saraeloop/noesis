@@ -3,8 +3,8 @@ requires = ["hatchling>=1.21.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "noesis"
-version = "1.0.0"
+name = "noesis-core"
+version = "1.1.0.dev0"
 description = "Noēsis is a lightweight cognitive control layer for agent workflows."
 readme = { file = "README.md", content-type = "text/markdown" }
 license = { file = "LICENSE" }
@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Sara Loera" }]
 keywords = ["agents", "ai", "intuition", "reasoning", "langgraph", "crewai"]
 classifiers = [
-  "Development Status :: 5 - Production/Stable",
+  "Development Status :: 3 - Alpha",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -51,6 +51,7 @@ langgraph = [
 
 [dependency-groups]
 dev = [
+  "mypy>=1.15,<2",
   "pytest>=7.4",
   "jsonschema>=4.21",
   "ruff>=0.5",
@@ -86,6 +87,9 @@ include = [
   "README.md",
   "pyproject.toml",
 ]
+[tool.hatch.build.targets.wheel]
+packages = ["noesis"]
+
 [tool.hatch.build.targets.sdist]
 include = [
   "noesis/**",
@@ -160,3 +164,17 @@ source_modules = [
 forbidden_modules = [
   "noesis.cli",
 ]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# Initial correctness gate; existing formatting and import debt is out of scope.
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.mypy]
+python_version = "3.11"
+# Check the typed contracts first, then widen the gate as debt is paid down.
+files = ["noesis/domain/tool_contract", "noesis/domain/faculties/versioning.py"]
+follow_imports = "silent"
+warn_unused_ignores = true

@@ -81,16 +81,16 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: Install uv
-        run: python -m pip install --upgrade pip uv
+        run: python -m pip install 'uv==0.9.8'
 
       - name: Sync Python dependencies
-        run: uv sync --dev
+        run: uv sync --locked --dev
 
       - name: Validate export surface (non-strict during docs migration)
-        run: uv run python scripts/validate_exports.py
+        run: uv run --locked python scripts/validate_exports.py
 
       - name: Pre-release dry run
-        run: uv run python scripts/pre_release.py --check-all
+        run: uv run --locked python scripts/pre_release.py --check-all
         env:
           NOESIS_RUNS_DIR: ./.noesis-ci/smoke-runs
           NOESIS_LEARN_HOME: ./.noesis-ci/state
@@ -103,6 +103,20 @@ jobs:
           path: |
             .noesis-ci/prerelease
           if-no-files-found: ignore
+
+  lint-and-types:
+    name: Lint and typed contracts
+    runs-on: ubuntu-latest
+    needs: determine-changes
+    if: needs.determine-changes.outputs.contracts == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: python -m pip install 'uv==0.9.8'
+      - run: uv sync --locked --dev
+      - run: uv run --locked ruff check noesis tests scripts
+      - run: uv run --locked mypy
 
   unit-tests:
     name: unit-tests (pytest)
@@ -121,11 +135,11 @@ jobs:
       - uses: actions/setup-python@v5
         if: needs.determine-changes.outputs.contracts == 'true'
         with: { python-version: "3.12" }
-      - run: python -m pip install --upgrade pip uv
+      - run: python -m pip install 'uv==0.9.8'
         if: needs.determine-changes.outputs.contracts == 'true'
-      - run: uv sync --all-extras
+      - run: uv sync --locked --all-extras
         if: needs.determine-changes.outputs.contracts == 'true'
-      - run: uv run python -m pytest
+      - run: uv run --locked python -m pytest
         if: needs.determine-changes.outputs.contracts == 'true'
 
   diagnostics:
@@ -145,11 +159,11 @@ jobs:
       - uses: actions/setup-python@v5
         if: needs.determine-changes.outputs.contracts == 'true'
         with: { python-version: "3.12" }
-      - run: python -m pip install --upgrade pip uv
+      - run: python -m pip install 'uv==0.9.8'
         if: needs.determine-changes.outputs.contracts == 'true'
-      - run: uv sync --dev
+      - run: uv sync --locked --dev
         if: needs.determine-changes.outputs.contracts == 'true'
-      - run: uv run python scripts/pre_release.py --check-all
+      - run: uv run --locked python scripts/pre_release.py --check-all
         if: needs.determine-changes.outputs.contracts == 'true'
         env:
           NOESIS_RUNS_DIR: ./.noesis-ci/smoke-runs
@@ -208,11 +222,11 @@ jobs:
       - uses: actions/setup-python@v5
         if: needs.determine-changes.outputs.contracts == 'true'
         with: { python-version: "3.12" }
-      - run: python -m pip install --upgrade pip uv
+      - run: python -m pip install 'uv==0.9.8'
         if: needs.determine-changes.outputs.contracts == 'true'
-      - run: uv sync --all-extras
+      - run: uv sync --locked --all-extras
         if: needs.determine-changes.outputs.contracts == 'true'
-      - run: uv run python -m build
+      - run: uv run --locked python -m build
         if: needs.determine-changes.outputs.contracts == 'true'
 
   contracts-skip-note:
