@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -75,6 +76,16 @@ def test_cli_run_prints_summary(monkeypatch: pytest.MonkeyPatch, capsys, tmp_pat
     assert "Verify" in out
     assert "Outcome" in out
     assert "noesis view ep_test" in out
+
+
+def test_view_strict_validates_and_preserves_json(demo_run: Path, tmp_path: Path, capsys) -> None:
+    assert cli_main(["view", str(demo_run), "--fail-on-invalid", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"] == []
+    (tmp_path / "summary.json").write_bytes((demo_run / "summary.json").read_bytes())
+    (tmp_path / "events.jsonl").write_text('{}\n', encoding="utf-8")
+    assert cli_main(["view", str(tmp_path), "--fail-on-invalid", "--json"]) == 1
+    issues = json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
+    assert any("events.jsonl" in issue for issue in issues)
 
 
 def test_cli_view_compact_and_verbose(monkeypatch: pytest.MonkeyPatch, capsys, tmp_path: Path) -> None:

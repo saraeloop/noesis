@@ -62,6 +62,7 @@ def test_view_json_envelope(tmp_path, capsys) -> None:
         assert envelope["episode_id"] == episode_id
         assert "episode_dir" in envelope
         assert "artifacts" in envelope
+        assert envelope["artifacts"]["final"] == "final.json"
         assert "dashboard" in envelope
 
         # Verify dashboard structure

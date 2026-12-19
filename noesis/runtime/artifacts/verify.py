@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 import time
@@ -51,7 +51,7 @@ class VerificationReport:
         return {
             "manifest_path": str(self.manifest_path),
             "files_checked": self.files_checked,
-            "issues": [issue.__dict__ for issue in self.issues],
+            "issues": [asdict(issue) for issue in self.issues],
             "files": [file.to_dict() for file in self.files],
             "status": self.status,
             "duration_ms": round(self.duration_ms, 3),

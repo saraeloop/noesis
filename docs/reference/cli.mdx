@@ -29,7 +29,9 @@ Most commands accept:
 
 | Command | Purpose |
 | --- | --- |
+| `noesis version` | Print CLI and core versions |
 | `noesis run` | Start a baseline episode |
+| `noesis artifacts verify` | Verify an episode manifest |
 | `noesis view` | Inspect an episode by ID or path |
 | `noesis ps` | List recent episodes |
 | `noesis processes` | List process registry entries |
@@ -93,6 +95,8 @@ noesis view ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C --json | jq .
 ```
 
 `view` accepts either an episode ID or an episode directory path.
+
+For a completed episode, run `noesis view <episode_id> --fail-on-invalid --json` to validate the summary and events. Validation issues appear in `dashboard.validation_issues` and cause exit code 1. Paused episodes can still lack a summary. The JSON output lists `artifacts.final` when `final.json` exists. Use manifest verification separately to check file integrity.
 
 ### Read events
 

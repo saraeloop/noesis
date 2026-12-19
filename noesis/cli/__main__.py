@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from argparse import Namespace
 from pathlib import Path
 from typing import Optional
 import io
@@ -265,7 +266,7 @@ def _build_view_envelope(
     episode_dir_str: str | None = None
     if episode_dir_path is not None and episode_dir_path.exists():
         episode_dir_str = str(episode_dir_path)
-        for name in ("summary.json", "events.jsonl", "state.json", "manifest.json"):
+        for name in ("summary.json", "events.jsonl", "state.json", "final.json", "manifest.json"):
             path = episode_dir_path / name
             if path.exists():
                 key = name.split(".")[0]
@@ -487,6 +488,9 @@ def run(
 @app.command()
 def view(
     episode_id: str = typer.Argument(..., help="Episode ID or run directory"),
+    fail_on_invalid: bool = typer.Option(
+        False, "--fail-on-invalid", help="Validate summary and events, exiting 1 on errors"
+    ),
     verbose: bool = typer.Option(False, "--verbose", help="Show KPIs, phases, and timeline"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -501,11 +505,11 @@ def view(
     target = Path(episode_id).expanduser()
     if target.exists():
         ep_dir = target if target.is_dir() else target.parent
-        vm = build_episode_dashboard(ep_dir, validate=False)
+        vm = build_episode_dashboard(ep_dir, validate=fail_on_invalid)
     else:
         ep_dir = load_episode_dir(episode_id, ctx.config_snapshot.runs_dir)
         if ep_dir.exists():
-            vm = build_episode_dashboard(ep_dir, validate=False)
+            vm = build_episode_dashboard(ep_dir, validate=fail_on_invalid)
         else:
             try:
                 summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
@@ -519,7 +523,7 @@ def view(
                 summary=summary,
                 events=events,
                 episode_id=episode_id,
-                validate=False,
+                validate=fail_on_invalid,
             )
     if json_output:
         envelope = _build_view_envelope(
@@ -528,10 +532,15 @@ def view(
             dashboard=vm.to_dict(),
         )
         sys.stdout.write(json.dumps(envelope) + "\n")
-        return
-    renderer.print_view_compact(vm)
-    if verbose:
-        renderer.print_view_verbose(vm)
+    else:
+        renderer.print_view_compact(vm)
+        if verbose:
+            renderer.print_view_verbose(vm)
+    if fail_on_invalid and vm.validation_issues:
+        if not json_output and not quiet:
+            for issue in vm.validation_issues:
+                typer.echo(issue, err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -874,6 +883,42 @@ def explain(
     if exit_code:
         raise typer.Exit(code=exit_code)
 
+
+artifacts_app = typer.Typer(help="Artifact manifest utilities.", no_args_is_help=True)
+app.add_typer(artifacts_app, name="artifacts")
+
+
+@app.command()
+def version(
+    json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
+) -> None:
+    """Print CLI and core versions."""
+    from noesis.cli.commands.version import COMMAND
+
+    ctx = build_context(GlobalOptions(), port_specs=[])
+    renderer = _select_renderer(ctx, json_output=json_output, quiet=False, force_rich=False)
+    COMMAND.run(Namespace(json=json_output), ctx, renderer)
+
+
+@artifacts_app.command()
+def verify(
+    target: str = typer.Argument(..., help="Episode ID, run directory, or manifest path"),
+    strict: bool = typer.Option(False, "--strict", help="Fail on unexpected files"),
+    json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress text output"),
+) -> None:
+    """Verify an episode manifest."""
+    from noesis.cli.commands.artifacts import COMMAND
+
+    ctx = build_context(GlobalOptions(), port_specs=[])
+    renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=False)
+    code = COMMAND.run(
+        Namespace(artifacts_action="verify", target=target, strict=strict, json=json_output, quiet=quiet),
+        ctx,
+        renderer,
+    )
+    if code:
+        raise typer.Exit(code=code)
 
 @app.command()
 def help(
