@@ -5,7 +5,7 @@
   </picture>
   <p><em>Understanding, made observable.</em></p>
 
-[![PyPI 1.0.0](https://img.shields.io/badge/PyPI-noesis--core%201.0.0-2563eb)](https://pypi.org/project/noesis-core/1.0.0/)
+[![PyPI noesis-core](https://img.shields.io/badge/PyPI-noesis--core-2563eb)](https://pypi.org/project/noesis-core/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563eb)](https://www.python.org/downloads/)
 [![License Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-475569)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-main-475569)](https://docs.noesis.systems/)
@@ -14,18 +14,18 @@
 
 </div>
 
-**Noēsis (νόησις) is a Python runtime for inspecting, governing, and replaying agent runs.**
+**Noēsis is a lightweight cognitive control layer for agent workflows.**
 
-When an agent stops, did a policy block the action, did a tool fail, or did the agent finish its work? With governance enabled, Noēsis checks the plan before execution and links the decision to the recorded outcome. Inspect the same evidence in Python or from the terminal.
+When an agent stops, did a policy block the action, did a tool fail, or did the agent finish its work? With governance enabled, the Noēsis Python runtime checks the plan before execution and links the decision to the outcome. Inspect the trace in Python or replay saved runs from the terminal.
 
 ## Quickstart
 
-Try [noesis-core 1.0.0](https://pypi.org/project/noesis-core/1.0.0/) in an empty directory with Python 3.11+ and Bash or Zsh. This local example uses a synthetic task and needs **no model or API key**.
+Start in an empty directory with Python 3.11+ and Bash or Zsh. This local example uses a synthetic task and needs **no model or API key**.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install noesis-core==1.0.0
+pip install noesis-core
 ```
 
 Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
@@ -66,7 +66,16 @@ Noēsis groups the evidence for one run into an **episode**. `ns.run()` uses the
 
 In **meta** mode, the runtime checks the plan before execution. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
 
-The example writes five files under `runs/$episode/`.
+```mermaid
+flowchart TD
+    A["Your agent / graph / workflow"] --> B["Noēsis runtime"]
+    B --> C["events.jsonl<br/>summary.json<br/>state.json<br/>manifest.json"]
+    B -.->|main| F["final.json"]
+    B --> H["Governed side effects"]
+    B -.->|main| I["Interrupt / checkpoint / resume"]
+```
+
+The dotted arrows mark features on the development branch (`main`). The 1.0.0 veto example writes the four core files plus `learn.jsonl` under `runs/$episode/`.
 
 | Question | Evidence |
 | --- | --- |
@@ -150,4 +159,4 @@ Plans for 1.0.1 are provisional. Check [PyPI](https://pypi.org/project/noesis-co
 
 [Report a bug](https://github.com/saraeloop/noesis/issues) with the package version, a minimal synthetic task, and the outcome you expected. Review traces for sensitive inputs before sharing them. Follow the [contribution guide](CONTRIBUTING.md) for local checks and the [security policy](SECURITY.md) for private reports.
 
-[Apache License 2.0](LICENSE) · Copyright 2025 Sara Loera
+[Apache License 2.0](LICENSE) · Copyright 2026 Sara Loera
