@@ -161,7 +161,12 @@ The runtime continuation bridge currently enforces the following:
 - resume lookup expects exactly one pending draft for the run (`load_pending_for_run`)
 - multiple pending drafts for one run raise `AmbiguousPreparedToolInvocationError`
 
-If a non-subprocess draft reaches runtime continuation, Noēsis raises `UnsupportedToolProtocolError`.
+The bridge raises `UnsupportedToolProtocolError` before storing an unsupported
+draft during preparation or before emitting `run.resume` during continuation.
+Investigate ambiguous drafts before attempting another dispatch.
+
+For a `CheckpointConsistencyError`, [inspect the checkpoint](/reference/python-api#diagnose-a-rejected-checkpoint).
+Keep the anchored state and manifest intact while waiting for approval.
 
 ### Subprocess payload contract
 
@@ -198,7 +203,7 @@ evidence is complete:
 - on paused runs, `run.state_projection.payload.links` should contain only
   `events` and `learn` (no `summary`/`manifest` yet)
 - on paused runs, `run.state_projection.payload.status` should match the pause
-  status (for example `interrupted`)
+  status recorded in `state.json` (for example `partial` on a governance pause)
 
 After approval and `ns.resume_run(...)` completes terminally, the latest
 `run.state_projection` should include terminal links (`summary`, `manifest`) and

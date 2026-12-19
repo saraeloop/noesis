@@ -169,57 +169,50 @@ episode_id = ns.resume_run(
 ) -> str
 ```
 
-### Lifecycle flow (easy)
+### Continue a paused run
+
+Use the IDs from an **existing paused run**. A completed call to `solve` may
+already have sealed the episode. For manual intervention, call `ns.interrupt`
+while the run is still active, then pass the returned event ID as `caused_by`
+to `ns.checkpoint`. A policy pause may already have created a checkpoint.
 
 ```python
 import noesis as ns
 
-# 1) Optional: enable pause-on-veto in enforce mode
-ns.set(
-    governance_mode="enforce",
-    governance_pause_on_veto=True,
-)
-
-# 2) Start a run
-episode_id = ns.solve("Danger operation: delete production database", using=my_graph)
-
-# 3) Manual pause (if your approval system decides to pause)
-interrupt_id = ns.interrupt(episode_id, reason="Awaiting human approval")
-checkpoint = ns.checkpoint(episode_id, caused_by=interrupt_id)
-
-# 4a) Emit resume evidence only (no execution continuation)
-resume_event_id = ns.resume(episode_id, checkpoint_id=checkpoint["checkpoint_id"])
-
-# 4b) Continue execution from checkpoint on the same run ID
-episode_id = ns.resume_run(
-    episode_id,
-    checkpoint_id=checkpoint["checkpoint_id"],
-    using=my_graph,  # required for non-minimal runs
-)
+def continue_reviewed_run(episode_id, checkpoint_id, *, using=None):
+    # The application has already verified and persisted any required approval.
+    return ns.resume_run(episode_id, checkpoint_id=checkpoint_id, using=using)
 ```
 
-Determinism scope:
+Pass the original adapter for a non-minimal checkpoint. Choose `ns.resume`
+only for an evidence-only transition. Calling it before `ns.resume_run`
+can leave the run in the wrong lifecycle state. Continuation uses the same
+episode ID and resumes after planning by default.
 
-- Noēsis enforces immutable, append-only artifacts and replay discipline.
-- External tool/LLM outputs may still vary unless your environment captures/freezes them.
+### Diagnose a rejected checkpoint
 
-Continuation contract:
-
-- Same run ID.
-- Append-only artifacts preserved.
-- Resume continues post-plan by default (no replan) with anchor validation.
-
-Adapter continuity:
-
-- `resume_run(..., using=...)` must match the persisted adapter from checkpoint/state.
-- For minimal runs (`ns.run(...)`), omitting `using` is allowed.
+1. Resolve the run with `noesis.io.paths(episode_id)["dir"]` in the original
+   workspace. Check `checkpoints/<checkpoint_id>/checkpoint.json` and the
+   [seal](/reference/final). A paused episode can be absent from summary-based listings.
+2. At the one-based `event_offset`, the event ID must match `last_event_id`.
+   The checkpoint event itself is appended later. If you supply `caused_by`
+   to `resume`, use the checkpoint anchor or the latest event ID.
+3. Compare `state_hash` against the SHA-256 digest of `state.json`.
+   When a manifest exists, `artifact_manifest_hash` uses its digest. Otherwise
+   the runtime hashes a deterministic inventory of the event prefix and any
+   state, prompt, summary and learning files present. Later lifecycle appends
+   alone do not invalidate that prefix.
+4. Adding, removing or rewriting the manifest can break validation. Preserve
+   the evidence and investigate drift. Never rewrite a checkpoint to bypass
+   a mismatch. If the original state cannot be recovered, start a new run and
+   obtain a fresh review before executing any side effect.
 
 ### Common failure modes
 
 - `RunSealedError`: lifecycle writes and resume attempts are rejected once `final.json` seals the run.
 - `CheckpointNotFoundError`: `resume`/`resume_run` reference a checkpoint that does not exist.
 - `MissingCausalParentError`: checkpoint/interrupt cannot anchor to a causal parent event.
-- `CheckpointConsistencyError`: checkpoint anchor (`event_offset`, `last_event_id`, `state_hash`) no longer matches artifacts.
+- `CheckpointConsistencyError`: checkpoint anchor (`event_offset`, `last_event_id`, `state_hash`, `artifact_manifest_hash`) no longer matches artifacts.
 - `RunLifecycleTransitionError`: lifecycle mutation violates the run state-machine contract.
 - `ResumeAdapterRequiredError`: `resume_run` requires explicit `using` for non-minimal checkpoints.
 - `ResumeAdapterMismatchError`: `resume_run` adapter does not match checkpoint adapter contract.
@@ -288,6 +281,13 @@ except EventLogIntegrityError as exc:
     raise
 ```
 
+### Event helpers for integrations
+
+For an unsealed episode, `ns.events` exposes the emitters `start`, `observe`,
+`interpret`, `plan`, `direction`, `act`, `ensure`, `reflect` and `terminate`.
+Use `last_event_of_phase` for lookup. Most applications should use `ns.events.read`
+and let the runner write the trace. See [emission constraints](/reference/events#emission-constraints).
+
 ### noesis.io.list_runs()
 
 List recent episodes (newest first).
@@ -320,6 +320,22 @@ from noesis.io import last, list_runs
 episode_id = last(*, context: Any | None = None) -> str | None
 ```
 
+### noesis.io.paths()
+
+Resolve canonical artifact file paths for an episode.
+
+```python
+from noesis.io import paths
+
+artifact_paths = paths("ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C")
+print(artifact_paths["events"])
+print(artifact_paths["summary"])
+print(artifact_paths["manifest"])
+```
+
+The returned dictionary also contains `dir`. A resolved path does not imply
+that a terminal artifact exists yet.
+
 ### ns.set() / ns.get()
 
 Update or read the current configuration snapshot.
@@ -332,6 +348,38 @@ config = ns.get()  # returns a mapping of current config values
 `runs_dir` points to the episodes root directory (for example, `.noesis/episodes`).
 
 Common keys: `runs_dir`, `planner_mode` (`meta`/`minimal`), `direction_min_confidence`, `governance_mode` (`off`/`audit`/`enforce`), `governance_failure_policy`, `governance_timeout_ms` (reserved/unused), `governance_pause_on_veto`, `policy_aliases`, `learn_home`, `learn_mode`, `learn_auto_apply_min_confidence`, `learn_auto_apply_min_successes`, `intuition_mode`, `timeout_sec`, `prompt_provenance_enabled`, `prompt_provenance_mode`, `agents` (reserved/unused), `tasks` (reserved/unused).
+
+<Note>
+Use `ns.get()` to read config. `ns.config()` is not part of the public module API.
+</Note>
+
+### Projection diagnostics helpers (advanced)
+
+Use these helpers when validating that persisted `state.json` remains derivable from `events.jsonl`:
+
+```python
+import noesis as ns
+from noesis.runtime.plan_projection import project_plan_state
+from noesis.runtime.state_projection import project_state_projection
+
+episode_id = "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C"
+events = list(ns.events.read(episode_id))
+from pathlib import Path
+import json
+from noesis.io import paths
+
+state_path = Path(paths(episode_id)["dir"]) / "state.json"
+state = json.loads(state_path.read_text(encoding="utf-8"))
+
+plan_projection = project_plan_state(events)
+assert plan_projection is not None
+assert plan_projection.to_dict() == state["plan"]
+
+state_projection = project_state_projection(events)
+assert state_projection is not None
+assert state_projection.status == state["outcomes"]["status"]
+assert state_projection.links == state["links"]
+```
 
 ## Intuition and policies
 
@@ -498,15 +546,37 @@ from noesis.usecases.tool_invocation import (
     prepare_tool_invocation,
     execute_prepared_tool_invocation,
 )
+from noesis.usecases.tool_invocation.runtime_bridge import (
+    ToolRuntimeBridgePorts,
+    build_tool_invocation_actuation_bindings,
+    build_resumed_tool_invocation_actuation_bindings,
+)
 ```
 
 Use this contract when you need explicit prepare/approve/execute boundaries for side-effecting tools. The canonical identity key is `run_id + draft_id`.
 
+Use `prepare_tool_invocation(...)` and `execute_prepared_tool_invocation(...)`
+when your adapter owns the approval workflow. Use
+`build_tool_invocation_actuation_bindings(...)` when the prepared invocation
+should pause a Noesis episode before a side effect and continue through
+`ns.resume_run(...)` after approval.
+
+Bridge constraints:
+
+- runtime bridge continuation currently supports `ToolProtocol.SUBPROCESS` only
+- prepare requires `normalizer`, `authenticator`, and `authorizer` ports
+- resume uses the pending draft already persisted for the run and does not call
+  the original request factory again
+- `ns.resume_run(...)` auto-attaches resumed bindings when exactly one pending
+  prepared draft exists for the run
+
 Execution-time failures are surfaced as typed errors from `noesis.domain.tool_contract`:
 
 - `PreparedToolInvocationNotFoundError`
+- `AmbiguousPreparedToolInvocationError`
 - `ApprovalDecisionRequiredError`
 - `ApprovalDecisionBindingError`
+- `UnsupportedToolProtocolError`
 
 For full workflow, event ordering, and troubleshooting guidance, see [Integrate adapters](/guides/integrate-adapters).
 
@@ -555,19 +625,35 @@ Configure via `ns.set(learn_mode="record")`.
 ```python
 from noesis.learn import LearnStatus
 
-LearnStatus.PENDING   # Awaiting review
+LearnStatus.RECORDED  # Persisted but not scored
+LearnStatus.SCORED    # Scored against the configured gate
 LearnStatus.APPROVED  # Approved for application
+LearnStatus.APPLIED   # Applied to policy configuration
 LearnStatus.REJECTED  # Rejected
-LearnStatus.APPLIED   # Already applied
 ```
 
 ### LearnProposal
 
-Dataclass for learning signals. Contains `kind`, `payload`, `confidence`, `status`, and metadata.
+Dataclass for learning signals. Required fields are `proposal_id`, `policy_id`,
+`policy_version`, `kind`, and `target`. It also carries rationale and evidence,
+score/confidence, status, metadata, acceptance state, and an optional
+`revert_handle`.
 
 <Note>
-In v1.0.0, learning proposals are emitted automatically during summary finalization when `learn_mode` is enabled. When proposals are generated, they are written to `learn.jsonl` for the episode and tracked under `learn_home`.
+Learning hooks run during summary finalization when `learn_mode` is enabled.
+Eligible proposals are written to the episode's `learn.jsonl` and tracked
+under `learn_home`. A pass with no eligible proposal can leave
+`learn.jsonl` absent or empty.
 </Note>
+
+### Causal persistence contract
+
+When writing learning records during finalization, pass an existing event ID
+from this episode as `caused_by` to `noesis.learn.persist_episode_learning`.
+An empty ID raises `MissingCausalLinkError` before append. The caller must
+check that the event exists. Sealed runs reject further writes.
+See [reading learning signals](/explanation/artifacts#reading-learn-signals)
+for an example that checks the parent against the event log.
 
 ### Helper functions
 
@@ -589,10 +675,11 @@ from noesis.learn import (
 Manage an on-disk episode manifest (and optional FAISS similarity index).
 
 ```python
+from pathlib import Path
 from noesis.episode import EpisodeIndex
 
 store = EpisodeIndex(
-    root="./.noesis/episodes/_episodes",
+    root=Path(".noesis/index"),
     ttl_days=14,
     enable_faiss=False,  # set True if faiss + numpy installed and you provide embeddings
 )
