@@ -8,7 +8,9 @@ from noesis.domain.tool_contract import (
     ApprovalDecisionStatus,
     ExecutionStatus,
     IdempotencyDecision,
+    PreparedToolInvocation,
     PreparedToolInvocationNotFoundError,
+    ToolApprovalDecision,
     ToolExecutionResult,
 )
 from noesis.domain.tool_contract.event_names import (
@@ -27,6 +29,31 @@ from .ports import (
     ToolDispatchPort,
     ToolEventRecorderPort,
 )
+
+
+def require_bound_approval(
+    prepared: PreparedToolInvocation, approval_repository: ApprovalDecisionRepositoryPort
+) -> ToolApprovalDecision:
+    """Check the stored review without writing events or consuming the draft."""
+    run_id, draft_id = prepared.run_id, prepared.draft_id
+    if not draft_id:
+        raise ApprovalDecisionBindingError("approval requires a prepared draft id")
+    decision = approval_repository.load(run_id=run_id, draft_id=draft_id)
+    if decision is None or decision.status is not ApprovalDecisionStatus.APPROVED:
+        raise ApprovalDecisionRequiredError(
+            f"approved decision required for run_id={run_id!r}, draft_id={draft_id!r}"
+        )
+    if decision.run_id != run_id or decision.draft_id != draft_id:
+        raise ApprovalDecisionBindingError("approval decision does not match the prepared run and draft")
+    if decision.request_id != prepared.request_id:
+        raise ApprovalDecisionBindingError("approval decision request_id does not match prepared intent")
+    if decision.candidate_id != prepared.governance.candidate_id:
+        raise ApprovalDecisionBindingError("approval decision candidate_id does not match prepared intent")
+    if decision.reviewed_fingerprint != prepared.payload.request_fingerprint:
+        raise ApprovalDecisionBindingError("approval decision fingerprint does not match prepared intent")
+    if prepared.preflight is not None and decision.impact_hash != prepared.preflight.impact_hash:
+        raise ApprovalDecisionBindingError("approval decision impact hash does not match prepared intent")
+    return decision
 
 
 def execute_prepared_tool_invocation(
@@ -48,17 +75,7 @@ def execute_prepared_tool_invocation(
         )
 
     if prepared.governance.requires_approval:
-        decision = approval_repository.load(run_id=run_id, draft_id=draft_id)
-        if decision is None or decision.status is not ApprovalDecisionStatus.APPROVED:
-            raise ApprovalDecisionRequiredError(
-                f"approved decision required for run_id={run_id!r}, draft_id={draft_id!r}"
-            )
-        if decision.request_id != prepared.request_id:
-            raise ApprovalDecisionBindingError("approval decision request_id does not match prepared intent")
-        if decision.reviewed_fingerprint != prepared.payload.request_fingerprint:
-            raise ApprovalDecisionBindingError("approval decision fingerprint does not match prepared intent")
-        if prepared.preflight is not None and decision.impact_hash != prepared.preflight.impact_hash:
-            raise ApprovalDecisionBindingError("approval decision impact hash does not match prepared intent")
+        decision = require_bound_approval(prepared, approval_repository)
         event_recorder.record(
             run_id=run_id,
             request_id=prepared.request_id,

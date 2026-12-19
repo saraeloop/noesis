@@ -78,6 +78,7 @@ from .usecases.governed_actuation import (
     GovernedActionActuator,
     build_governed_actuation_bindings,
 )
+from .usecases.tool_invocation.execute_prepared_tool_invocation import require_bound_approval
 from .usecases.tool_invocation.runtime_bridge import (
     ToolContractContinuationActuator,
     ToolRuntimeBridgePorts,
@@ -89,7 +90,13 @@ from .infrastructure.tool_invocation.repositories import (
     FilePreparedInvocationRepository,
 )
 from .infrastructure.tool_invocation.adapters import SubprocessToolInvocationAdapter
-from .domain.tool_contract import PreparedToolInvocation, ToolProtocol, UnsupportedToolProtocolError
+from .domain.tool_contract import (
+    ApprovalDecisionBindingError,
+    ApprovalDecisionRequiredError,
+    PreparedToolInvocation,
+    ToolProtocol,
+    UnsupportedToolProtocolError,
+)
 from .verification import VerifyInput, normalize_verify
 from .usecases.snapshot_artifacts import SnapshotArtifactWriter
 from .usecases.memory_sync import persist_episode_memory
@@ -422,7 +429,12 @@ def resume_run(
             "resume_run adapter mismatch: "
             f"checkpoint expects {expected_using_label!r}, got {resolved_using_label!r}"
         )
-    actuation_bindings = _resume_tool_invocation_bindings(setup)
+    try:
+        actuation_bindings = _resume_tool_invocation_bindings(setup)
+    except (ApprovalDecisionRequiredError, ApprovalDecisionBindingError):
+        # Remain paused at the original checkpoint. Entering the runner would
+        # append run.resume and replace the state bound to that checkpoint.
+        return episode_id
     resume_event_id = service.resume(
         episode_id,
         checkpoint_id=checkpoint_id,
@@ -435,7 +447,6 @@ def resume_run(
         resume_event_id=resume_event_id,
         event_offset=checkpoint.event_offset,
     )
-    actuation_bindings = _resume_tool_invocation_bindings(setup)
     return _run_episode(
         setup=setup,
         task=setup.episode_ctx.task,
@@ -453,11 +464,13 @@ def _resume_tool_invocation_bindings(setup: _EpisodeRuntime) -> EpisodeActuation
     if pending is None:
         return None
     dispatch = _dispatch_for_prepared_invocation(pending)
+    approval_repository = FileApprovalDecisionRepository(run_dir=setup.ctx.run_dir)
+    require_bound_approval(pending, approval_repository)
     return build_resumed_tool_invocation_actuation_bindings(
         run_dir=setup.ctx.run_dir,
         ports=ToolRuntimeBridgePorts(
             prepared_repository=prepared_repository,
-            approval_repository=FileApprovalDecisionRepository(run_dir=setup.ctx.run_dir),
+            approval_repository=approval_repository,
             idempotency_store=FileIdempotencyStore(run_dir=setup.ctx.run_dir),
             dispatch=dispatch,
         ),

@@ -88,6 +88,8 @@ class FileApprovalDecisionRepository:
         payload = _read_json(self._run_dir / _APPROVALS_DIR / f"{draft_id}.json")
         if payload is None or str(payload.get("run_id")) != run_id:
             return None
+        if payload.get("status") not in (ApprovalDecisionStatus.APPROVED.value, ApprovalDecisionStatus.REJECTED.value):
+            return None
         return _approval_from_dict(payload)
 
 
@@ -230,7 +232,7 @@ def _approval_from_dict(payload: Mapping[str, Any]) -> ToolApprovalDecision:
         request_id=str(payload.get("request_id", "")),
         candidate_id=_string_or_none(payload.get("candidate_id")),
         draft_id=_string_or_none(payload.get("draft_id")),
-        status=ApprovalDecisionStatus(str(payload.get("status", ApprovalDecisionStatus.APPROVED.value))),
+        status=ApprovalDecisionStatus(payload["status"]),
         schema_version=str(payload.get("schema_version", "tool_contract/1.0.0")),
         reason_code=_string_or_none(payload.get("reason_code")),
         reviewed_fingerprint=_string_or_none(payload.get("reviewed_fingerprint")),

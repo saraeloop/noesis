@@ -10,6 +10,7 @@ import pytest
 
 import noesis as ns
 import noesis.core as core
+from noesis.domain.run_lifecycle import RunSealedError
 from noesis.domain.tool_contract import (
     AmbiguousPreparedToolInvocationError,
     ApprovalDecisionStatus,
@@ -214,6 +215,56 @@ def test_resume_run_without_approval_does_not_dispatch_or_finalize(tmp_path: Pat
         assert not [event for event in events if event.get("phase") == "terminate"]
 
 
+@pytest.mark.parametrize("review", ["missing", "rejected", "wrong_candidate", "missing_status"])
+def test_unapproved_resume_preserves_checkpoint_for_later_approval(tmp_path: Path, review: str) -> None:
+    target = tmp_path / "apply.out"
+    with _preserve_config():
+        ns.set(runs_dir=str(tmp_path / "runs"), planner_mode="minimal", governance_mode="off")
+        episode_id, checkpoint_id, draft_id, run_dir = _create_paused_run(
+            target=target, preflight=_StaticPreflight("sha256:reviewed-impact")
+        )
+        repository = FilePreparedInvocationRepository(run_dir=run_dir)
+        prepared = repository.load_pending_for_run(run_id=episode_id)
+        assert prepared is not None
+        if review != "missing":
+            _approve(run_dir=run_dir, prepared=prepared)
+            decision_path = run_dir / "tool_invocations" / "approvals" / f"{draft_id}.json"
+            decision = json.loads(decision_path.read_text(encoding="utf-8"))
+            if review == "rejected":
+                decision["status"] = "rejected"
+            elif review == "wrong_candidate":
+                decision["candidate_id"] = "other"
+            else:
+                del decision["status"]
+            decision_path.write_text(json.dumps(decision), encoding="utf-8")
+
+        def snapshot() -> dict[Path, bytes]:
+            return {path: path.read_bytes() for path in run_dir.rglob("*") if path.is_file()}
+
+        paused = snapshot()
+        for _ in range(2):
+            assert ns.resume_run(episode_id, checkpoint_id=checkpoint_id) == episode_id
+            assert not target.exists()
+            assert snapshot() == paused
+            assert repository.load_pending_for_run(run_id=episode_id) == prepared
+
+        _approve(run_dir=run_dir, prepared=prepared)
+        assert ns.resume_run(episode_id, checkpoint_id=checkpoint_id) == episode_id
+        assert repository.load_pending_for_run(run_id=episode_id) is None
+        assert (run_dir / "final.json").is_file()
+        assert (run_dir / "manifest.json").is_file()
+        sealed = snapshot()
+        with pytest.raises(RunSealedError):
+            ns.resume_run(episode_id, checkpoint_id=checkpoint_id)
+        assert snapshot() == sealed
+        assert target.read_text(encoding="utf-8") == "applied\n"
+        events = read_events(run_dir)
+        assert [e["payload"]["checkpoint_id"] for e in events if e.get("event_type") == "run.resume"] == [checkpoint_id]
+        assert [
+            e["payload"]["draft_id"] for e in events if e["payload"].get("event_name") == "tool.execution.started"
+        ] == [draft_id]
+
+
 def test_resume_run_rejects_ambiguous_pending_drafts_for_run(tmp_path: Path) -> None:
     target = tmp_path / "apply.out"
 
@@ -282,7 +333,7 @@ def test_resume_run_rejects_approval_impact_hash_mismatch_without_dispatch(tmp_p
         assert not target.exists()
         assert not (run_dir / "final.json").exists()
         after = (run_dir / "events.jsonl").read_text(encoding="utf-8")
-        assert after.startswith(before)
+        assert after == before
         assert FilePreparedInvocationRepository(run_dir=run_dir).load_pending_for_run(run_id=episode_id) is not None
 
 
@@ -303,7 +354,7 @@ def test_resume_run_rejects_approval_fingerprint_mismatch_without_dispatch(tmp_p
         assert not target.exists()
         assert not (run_dir / "final.json").exists()
         after = (run_dir / "events.jsonl").read_text(encoding="utf-8")
-        assert after.startswith(before)
+        assert after == before
         assert FilePreparedInvocationRepository(run_dir=run_dir).load_pending_for_run(run_id=episode_id) is not None
 
 
@@ -437,8 +488,8 @@ def _tool_request(
                 sys.executable,
                 "-c",
                 (
-                    "from pathlib import Path; "
-                    f"Path({str(target)!r}).write_text('applied\\n', encoding='utf-8')"
+                    "from pathlib import Path\n"
+                    f"with Path({str(target)!r}).open('a', encoding='utf-8') as out: out.write('applied\\n')"
                 ),
             ],
             "cwd": str(target.parent),
