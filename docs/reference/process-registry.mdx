@@ -34,6 +34,11 @@ The runtime derives a deterministic `process_id` from:
 - the resolved workspace identity
 - the optional `--process` label
 
+An explicit `--workspace` sets the identity to that directory's resolved path.
+Otherwise the runtime uses the parent of the resolved `runs_dir`. If two
+projects share an absolute `NOESIS_RUNS_DIR` and reuse a label, running from
+different directories still groups their runs under one process ID.
+
 If no label is supplied, the display name is auto-derived from the workspace
 directory name and the first six characters of the process id.
 
@@ -49,7 +54,7 @@ noesis run "Draft release notes" --process release-docs
 noesis run "Publish changelog" --process release-docs
 ```
 
-Runs with the same resolved workspace and process label share one registry
+Within one registry, runs with the same workspace identity and label share one
 record. Each allocation increments a per-process `run_index` starting at `1`.
 Run index allocation is protected by a process-specific filesystem lock so
 concurrent runs receive distinct indexes.
@@ -222,9 +227,13 @@ Fix:
 
 ### A process name maps to an unexpected id
 
-Cause: process identity includes the resolved workspace identity. The same
-`--process` label from different workspace roots produces different ids.
+When projects share storage, check whether each run specified a workspace.
+To keep separate counters for the same label, run this command from each
+project root. Use the same workspace consistently for later runs.
 
-Fix: run process-oriented commands from the same workspace and with the same
-configured `NOESIS_RUNS_DIR`, or filter by the explicit process id from
-`noesis processes --json`.
+```bash
+noesis run "Draft release notes" --workspace . --process release-docs
+```
+
+Check `noesis processes --json` for the resulting IDs. Filter by process ID
+when the same name appears more than once.

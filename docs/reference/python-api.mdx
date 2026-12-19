@@ -341,6 +341,9 @@ block from the episode summary:
 ```
 
 The `id` is derived from the resolved workspace identity plus the process name.
+With a shared absolute `NOESIS_RUNS_DIR`, pass `workspace=` to `ns.run()` or
+`ns.solve()` to distinguish projects that reuse the same label. Without it,
+the workspace identity defaults to the resolved parent of `runs_dir`.
 Use the stable `name` for operator-facing filters and the opaque `id` for exact
 machine references.
 
@@ -568,7 +571,7 @@ If the matching executor is not configured, `ns.governed_act(...)` raises `Value
 | `ValueError: shell executor is not configured` | called with `kind="shell"` before registering an executor | register one with `ns.set(shell_executor=...)` |
 | `ValueError: adapter executor is not configured` | called with `kind="adapter"` before registering an executor | register one with `ns.set(adapter_executor=...)` |
 | `ValueError: unsupported action kind` | `kind` is not one of `shell` or `adapter` | use a supported kind and route custom logic through your registered executor |
-| run pauses and remains unsealed | enforce-mode veto with `governance_pause_on_veto=True` | resume with `ns.resume_run(...)` after approval, or terminate explicitly |
+| run pauses and remains unsealed | enforce-mode veto with `governance_pause_on_veto=True` | Inspect the veto and [verify the checkpoint](#diagnose-a-rejected-checkpoint). A veto alone creates no approved tool draft. If the state hash differs, preserve the run and stop. |
 
 ### Internal tool invocation use cases (adapter implementers)
 

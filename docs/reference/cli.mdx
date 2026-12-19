@@ -138,9 +138,11 @@ noesis runs --process release-docs --limit 20
 
 `--process` is an operator-facing label. The runtime derives an opaque
 `process_id` from the resolved workspace identity plus the label, then stores a
-record under the configured Noēsis root's `processes/` directory. Runs started
-with the same label from the same workspace share the same process record and a
-monotonic `run_index`.
+record under the configured Noēsis root's `processes/` directory. Runs with the
+same identity and label in that registry share a counter. If projects share an
+absolute `NOESIS_RUNS_DIR`, pass `--workspace .` from each project root to give
+each its own identity. Otherwise the runtime uses the resolved parent of
+`runs_dir` for both projects.
 
 Process liveness is best-effort metadata:
 
