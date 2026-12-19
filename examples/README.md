@@ -1,11 +1,13 @@
 # Examples & Learning Path
 
-Use these scenarios to introduce Noēsis concepts to engineers, operators, and stakeholders. Each folder keeps real code alongside the immutable artifacts stored in `.noesis/episodes/`.
+Use these scenarios to introduce Noēsis concepts to engineers, operators, and stakeholders. Each folder keeps real code alongside the immutable artifacts stored under `.noesis/`.
 
 ## Quickstart
 
-- `examples/demo.py` – one-file tour that runs two tasks (normal + vetoed) and prints summaries. Pair it with [`docs/explanation/artifacts.mdx`](../docs/explanation/artifacts.mdx) to explain the emitted artifacts.
-- `examples/artifacts/state_v1_example.json` – trimmed state snapshot used throughout the README and docs.
+- `examples/demo.py` runs two tasks and prints summaries. Governance defaults to `off`, so both can succeed. Run `NOESIS_GOVERNANCE_MODE=enforce uv run python examples/demo.py` to see the second task vetoed. See [Artifacts](../docs/explanation/artifacts.mdx) for the files each run produces.
+- `examples/artifacts/state_v1_example.json` – trimmed state snapshot used throughout the docs.
+
+`examples/demo.py` sets `ns.set(runs_dir="./.noesis/episodes/demo")`. This custom workspace path normally places episodes under `.noesis/episodes/demo/.noesis/episodes/`. Default runs still land in `.noesis/episodes/ep_<ULID>/`.
 
 ## Governance & operations
 
@@ -14,17 +16,25 @@ Use these scenarios to introduce Noēsis concepts to engineers, operators, and s
 
 ## Memory & insight
 
-- Start from the [`Runtime context & memory`](../README.md#runtime-context--memory) snippet, then register your own SQLite/FAISS provider with `context.create_runtime_context()`.
-- Inspect `state.json["memory"]` and `summary.json["insight"]["metrics"]` in any demo run to see durable recall and KPI rollups.
+The demo records episode memory in `state.json["memory"]` and metrics in `summary.json["insight"]["metrics"]`. It has no long-term memory provider by default. Look for a `memory` event with status `skipped` and reason `port_missing` in `events.jsonl`.
 
-## MCP & external tools
+If you have a memory provider, register it on a runtime context and pass that context to the run. The provider must support `long_term_memory` to persist facts.
 
-- Follow the [MCP & external tooling](../README.md#mcp--external-tooling) section to hook existing Model Context Protocol servers into Noēsis.
-- Adapters report every tool invocation via `events.jsonl`, so you can share the same observability story whether the tool ran locally, remotely, or inside MCP.
+```python
+import noesis as ns
+from noesis import context
 
-### Suggested flow for new contributors
+def run_with_memory(memory):
+    ctx = context.create_runtime_context()
+    ctx.register("memory", memory, api=memory.__api_version__)
+    return ns.run("Summarize incident INC-1234", context=ctx)
+```
+
+See [Add a memory port](../docs/guides/add-memory-port.mdx) for a SQLite provider and a query example.
+
+## Suggested flow for new contributors
 
 1. Run `uv run python examples/demo.py`.
-2. Open the emitted `.noesis/episodes/demo/<episode>/summary.json` and `state.json`.
+2. Open the emitted episode under the demo `runs_dir` (look for `ep_*/summary.json` and `state.json`).
 3. Step up to `uv run python -m examples.incident_triage.gradio_app` to see governance + dashboards.
-4. Customize `context.register("memory", ...)` to plug in domain memories or insight evaluators.
+4. Call [`run_with_memory`](#memory--insight) with your provider and check the `memory` event for status `persisted`.

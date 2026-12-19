@@ -89,7 +89,8 @@
             "group": "API reference",
             "pages": [
               "reference/python-api",
-              "reference/cli"
+              "reference/cli",
+              "reference/process-registry"
             ]
           },
           {
@@ -104,7 +105,8 @@
           {
             "group": "Configuration",
             "pages": [
-              "reference/configuration"
+              "reference/configuration",
+              "reference/llms-txt"
             ]
           }
         ]

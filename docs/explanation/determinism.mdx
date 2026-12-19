@@ -7,122 +7,101 @@ Determinism is optional. Use it when you need stable traces for evals, regressio
 
 ## Quick setup: seed-based determinism
 
-The easiest way to get repeatable behavior is to fix a seed on your session:
+Pass a seed to the run. The runtime records it in `summary.json`.
 
 ```python
 import noesis as ns
-from noesis.runtime.session import SessionBuilder
 
-session = (
-    SessionBuilder.from_env()
-    .with_determinism(seed=42)
-    .build()
-)
-
-ep = session.run("Summarize incident INC-1234")
+ep = ns.run("Summarize incident INC-1234", seed=42)
+assert ns.summary.read(ep)["seed"] == 42
 ```
 
-With a deterministic model/tooling stack, runs with the same seed will produce the same episode trajectory and metrics. The seed is recorded in `summary.json`.
+A seed alone cannot reproduce wall-clock timings, episode IDs, or responses from external tools and models.
 
 ## Stricter reproducibility (clock + RNG)
 
-If you need fully stable timings/IDs (e.g., evals in CI), add a deterministic clock and RNG:
+For replay tests, pass a fixed-step clock and a seeded random number generator to the session builder. You can also supply the timestamp used to generate the episode ID.
 
 ```python
-import noesis as ns
+from datetime import datetime, timezone
 from noesis.runtime.session import SessionBuilder
 from noesis.runtime.determinism import DeterministicClock, DeterministicRNG
 
-clock = DeterministicClock.from_start("2024-01-15T10:30:00Z", tick_ms=10)
-rng = DeterministicRNG(seed=42)
-
+start = datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc)
 session = (
     SessionBuilder.from_env()
-    .with_determinism(clock=clock, rng=rng, episode_timestamp_ms=1705314600000)
+    .with_determinism(
+        clock=DeterministicClock(start_at=start, tick_ms=10),
+        rng=DeterministicRNG(seed=42),
+        episode_timestamp_ms=int(start.timestamp() * 1000),
+    )
     .build()
 )
 
-ep = session.run("Draft release notes")
+ep = session.run("Draft release notes", seed=42)
 ```
-
-This locks timestamps, random numbers, and episode timestamps; the configuration is reflected in `summary.json`.
 
 ## Replay and comparison
 
-Compare two episodes to check for drift. Ignore timing fields to focus on behavior:
+Use the shipped diagnostics command to compare two episode directories:
 
-```python
-import noesis as ns
-
-
-def compare_episodes(ep_a: str, ep_b: str) -> dict:
-    events_a = list(ns.events.read(ep_a))
-    events_b = list(ns.events.read(ep_b))
-
-    diffs = {
-        "event_count_match": len(events_a) == len(events_b),
-        "phase_sequence_match": True,
-        "payload_diffs": [],
-    }
-
-    for e1, e2 in zip(events_a, events_b):
-        if e1["phase"] != e2["phase"]:
-            diffs["phase_sequence_match"] = False
-            break
-
-        # Ignore timing differences; compare payloads to catch behavioral drift
-        p1 = dict(e1.get("payload", {}))
-        p2 = dict(e2.get("payload", {}))
-
-        if p1 != p2:
-            diffs["payload_diffs"].append(
-                {"phase": e1["phase"], "diff": {"expected": p1, "actual": p2}}
-            )
-
-    return diffs
+```bash
+noesis diagnostics replay \
+  ".noesis/episodes/${RUN_A:?Set RUN_A}" \
+  ".noesis/episodes/${RUN_B:?Set RUN_B}"
 ```
+
+The command is backed by `noesis.diagnostics.compare_runs()` and reports `NO DRIFT` or `DRIFT detected`.
+
+Use JSON output for CI logs or custom gates:
+
+```bash
+noesis diagnostics replay \
+  ".noesis/episodes/${RUN_A:?Set RUN_A}" \
+  ".noesis/episodes/${RUN_B:?Set RUN_B}" \
+  --json
+```
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | No drift found. |
+| `1` | Drift found. Inspect `mismatches[].artifact` and `mismatches[].detail`. |
+| `2` | Usage error, usually a missing run directory argument. |
+
+What replay compares:
+
+- file set parity between the two episode directories
+- byte-identical `summary.json`
+- normalized `state.json`, `manifest.json`, and `events.jsonl`
+- action-candidate invariants on both event logs
+
+Timestamps, generated event IDs, snapshot payloads, and manifest hashes are normalized where appropriate so replay focuses on behavioral drift instead of observational noise.
+
+Run replay after changes to planners, governance, action gating, event emission, state projection, artifact sealing, or deterministic clocks/IDs.
 
 ## Golden tests (pytest)
 
-Use deterministic sessions in tests:
+Compare the checked-in episode pair from the repository root.
 
 ```python
-import json
 from pathlib import Path
-import noesis as ns
-from noesis.runtime.session import SessionBuilder
+from noesis.diagnostics import compare_runs
 
-
-def test_golden_episode():
-    session = (
-        SessionBuilder.from_env()
-        .with_determinism(seed=42)
-        .build()
-    )
-    episode_id = session.run("Generate test data")
-
-    summary = ns.summary.read(episode_id)
-    events = list(ns.events.read(episode_id))
-
-    golden = json.loads(Path("tests/golden/generate_test_data.json").read_text())
-
-    assert summary["metrics"]["success"] == golden["metrics"]["success"]
-    assert summary["metrics"]["act_count"] == golden["metrics"]["act_count"]
-    assert [e["phase"] for e in events] == [e["phase"] for e in golden["events"]]
+def test_golden_pair():
+    root = Path("tests/golden/deterministic_run")
+    (run_a,) = (root / "run_a").glob("ep_*")
+    (run_b,) = (root / "run_b").glob("ep_*")
+    result = compare_runs(run_a, run_b)
+    assert not result.is_drift, result.mismatches
 ```
 
 ## Episode ID format
 
-Episode IDs are human-readable and sortable:
-
-```
-ep_<YYYYMMDD>_<HHMMSS>_<hash>_<entropy>_s<seed>
-```
-
-- Prefix `ep_`
-- Date + time for sortability
-- Content hash + entropy for uniqueness
-- Seed suffix (`s0` if unset) for reproducibility
+An episode ID consists of `ep_` and a 26-character ULID, for example
+`ep_01JGFJJZ00CTSPE3DKFP348M8P`. The ULID encodes a timestamp and entropy.
+Read the seed from `summary.json`.
 
 ## Deterministic components (overview)
 
@@ -130,20 +109,20 @@ ep_<YYYYMMDD>_<HHMMSS>_<hash>_<entropy>_s<seed>
 | --- | --- | --- |
 | Deterministic clock | Consistent timestamps | Fixed tick intervals instead of wall clock |
 | Deterministic RNG | Reproducible random values | Seeded random number generator |
-| Deterministic IDs | Stable identifiers | UUIDv5 based on namespace + content |
+| Episode-scoped IDs | Reproducible lineage | UUIDv5 for generated decision and legacy directive IDs |
 | Canonical JSON | Byte-identical output | Sorted keys, consistent formatting |
 
-Direction/governance events use deterministic UUIDv5 IDs so the same inputs produce the same identifiers, making replay comparisons reliable.
+The runtime derives `directive_id` and `governance_id` from content. The separate `legacy_directive_id` and `decision_id` values depend on the episode ID. See [Artifacts](/explanation/artifacts) for how to match action candidates.
 
 ## Advanced: canonical JSON
 
 Artifacts use canonical JSON so the same data yields the same bytes:
 
 ```python
-from noesis.runtime.determinism import canonical_dumps
+from noesis.runtime.serialization import canonical_dumps
 
 payload = {"b": 2, "a": 1, "c": [3, 1, 2]}
-assert canonical_dumps(payload) == canonical_dumps(payload)
+assert canonical_dumps(payload) == canonical_dumps({"c": [3, 1, 2], "a": 1, "b": 2})
 ```
 
 This keeps manifest hashes and diffs stable.
@@ -166,26 +145,19 @@ Avoid deterministic mode for:
 
 ## CI validation
 
-Add deterministic tests and replay checks to CI:
+The repository replay gate runs in `.github/workflows/determinism-replay.yml`:
 
-```yaml
-# .github/workflows/determinism.yml
-name: Determinism Validation
-
-on: [push, pull_request]
-
-jobs:
-  golden-tests:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-
-      - name: Run golden tests
-        run: uv run pytest tests/golden/ -v
-
-      - name: Check replay stability
-        run: uv run python scripts/validate_replay.py
+```bash
+uv run python scripts/replay_gate.py
 ```
 
-The replay gate includes multiple goldens; one is an enforce-veto run (`tests/golden/veto_enforce/run_{a,b}`) to ensure governance veto semantics remain deterministic (no Act events, terminate status `vetoed`, direction_blocked + governance lineage intact).
+The gate currently checks golden pairs under:
+
+- `tests/golden/deterministic_run`
+- `tests/golden/veto_enforce`
+- `tests/golden/llm_real`
+- `tests/golden/adr_008/*`
+
+The veto golden ensures governance veto semantics remain deterministic: no `act` event is emitted, terminal status stays `vetoed`, and action-candidate/governance lineage remains intact.
+
+Set `NOESIS_REPLAY_GATE_DEBUG=1` when you need full fixture-hygiene errors instead of the compact CI failure message.
