@@ -1,260 +1,153 @@
-[![PR Contracts](https://github.com/saraeloop/noesis/actions/workflows/pr-contracts.yml/badge.svg)](https://github.com/saraeloop/noesis/actions/workflows/pr-contracts.yml)
-[![Stars](https://img.shields.io/github/stars/saraeloop/noesis?style=social)](https://github.com/saraeloop/noesis/stargazers)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/saraeloop/noesis)
-[![Planner Modes](https://img.shields.io/badge/planner-meta%20%E2%80%A2%20minimal-0ea5e9)](#how-it-works)
-[![Python](https://img.shields.io/badge/python-3.11+-18181b)](pyproject.toml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-64748b)](LICENSE)
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/saraeloop/noesis/main/docs/images/noesis-logo-white.png">
+    <img src="https://raw.githubusercontent.com/saraeloop/noesis/main/docs/images/noesis-logo-black.png" width="275" alt="Noēsis (νόησις)">
+  </picture>
+  <p><em>Understanding, made observable.</em></p>
 
-# Noēsis (νόησις)
+[![PyPI 1.0.0](https://img.shields.io/badge/PyPI-noesis--core%201.0.0-2563eb)](https://pypi.org/project/noesis-core/1.0.0/)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563eb)](https://www.python.org/downloads/)
+[![License Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-475569)](LICENSE)
+[![Documentation](https://img.shields.io/badge/Docs-main-475569)](https://docs.noesis.systems/)
 
-_Understanding, made observable._
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Existing users](#existing-users) · [Guides and examples](#guides-and-examples) · [Contributing](#contributing-and-support)
 
-Noēsis is a cognitive runtime for agent workflows. It turns each run into an auditable episode with a causal event chain, governed side effects, and resumable execution.
+</div>
 
-Each run produces structured artifacts that can be inspected, audited, and verified. Terminal runs seal `events.jsonl`, `summary.json`, `state.json`, `final.json`, and `manifest.json`. Paused runs retain the trace and state for continuation.
+**Noēsis (νόησις) is a Python runtime for inspecting, governing, and replaying agent runs.**
 
-Bring your own graphs, loops, tools, and prompts. Noēsis adds runtime evidence, verification, and governance boundaries without replacing your orchestrator or agent framework.
+When an agent stops, did a policy block the action, did a tool fail, or did the agent finish its work? With governance enabled, Noēsis checks the plan before execution and links the decision to the recorded outcome. Inspect the same evidence in Python or from the terminal.
 
-## Runtime boundary
+## Quickstart
 
-```mermaid
-flowchart TD
-    A["Your agent / graph / workflow"] --> B["Noēsis runtime"]
-    B --> C["events.jsonl"]
-    B --> D["summary.json"]
-    B --> E["state.json"]
-    B --> F["final.json"]
-    B --> G["manifest.json"]
-    B --> H["governed side effects"]
-    B --> I["interrupt / checkpoint / resume"]
+Try [noesis-core 1.0.0](https://pypi.org/project/noesis-core/1.0.0/) in an empty directory with Python 3.11+ and Bash or Zsh. This local example uses a synthetic task and needs **no model or API key**.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install noesis-core==1.0.0
 ```
 
-## The problem
-
-Agent frameworks can plan, call tools, mutate files, and take action across many steps. When something goes wrong, most teams still lack a durable, trustworthy record of what actually happened.
-
-Two bad options:
-
-- trust the framework's internal state
-- build your own tracing, governance, and continuation layer
-
-Noēsis gives you a third option: keep your orchestrator, but run it inside a runtime that records cognition, governs side effects, and preserves resumable execution.
-
-## What Noēsis does
-
-- **structured episodes**: each episode has a trace and state, with a sealed bundle on completion
-- **governed side effects**: review, audit, veto, or pause actions before they execute
-- **resumable execution**: interrupt, checkpoint, and continue the same run
-- **verification**: capture workspace evidence and assert expected changes
-- **framework-agnostic integration**: wrap your own graphs, adapters, and workflows
-
-## Minimal example
+Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
 
 ```python
 import noesis as ns
 
-episode_id = ns.run("Draft a weekly engineering update", intuition=True)
-
-summary = ns.summary.read(episode_id)
-timeline = list(ns.events.read(episode_id))
-
-print(summary["episode_id"], len(timeline))
+ns.set(planner_mode="meta")
+episode_id = ns.run("Review a synthetic incident report marked DANGER", intuition=False)
+print(episode_id)
 ```
 
-To require human review, configure the integration to pause before dispatch.
-See [the approval guide](docs/guides/human-in-the-loop.mdx) for a working
-handoff between the review handler and the runtime.
+Run it once, then inspect and verify the same episode.
+
+```bash
+episode=$(python demo.py)
+echo "$episode"
+noesis view "$episode" --fail-on-invalid
+noesis artifacts verify "runs/$episode" --strict
+```
+
+**Expect a veto and a successful integrity check.** The timeline includes these rows, with timing columns omitted.
+
+```text
+governance governance.rules     veto · rules.veto.danger · Task flagged as dangerous
+direction  governance.rules     blocked · veto · governance:veto
+act        adapter:core.minimal blocked · adapter:core.minimal · rules.veto.danger
+terminate  system               Task flagged as dangerous
+```
+
+The trace contains **one `act` event and zero executed actions**. The event records a blocked attempt. The verifier reports `ok` because the files match their manifest, even though the task was vetoed.
+
+> In 1.0.0, the viewer labels the intuition setting as `planner_mode`. The header shows `off` because the example disables intuition. The Governance section shows which rule ran.
 
 ## How it works
 
-Noēsis models each run as explicit cognition phases:
+Noēsis groups the evidence for one run into an **episode**. `ns.run()` uses the built-in workflow. To run your own graph, pass it to `ns.solve()` through `using=`.
 
-**Observe -> Interpret -> Plan -> Govern -> Act -> Reflect -> Learn**
+In **meta** mode, the runtime checks the plan before execution. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
 
-Each phase emits typed events with `caused_by` linkage, so the artifact trail preserves how the run moved from observation to action and reflection.
+The example writes five files under `runs/$episode/`.
 
-## Flow at a glance
+| Question | Evidence |
+| --- | --- |
+| Which rule intervened? | In `events.jsonl`, follow `caused_by` from the blocked action through the direction event to `rules.veto.danger`. |
+| What was executed? | In `state.json`, `outcomes.actions` is empty and `outcomes.status` is `vetoed`. |
+| What did the metrics count? | In `summary.json`, `metrics.act_count` is `1` and `metrics.success` is `false`. |
+| What change did the runtime propose? | `learn.jsonl` records a threshold adjustment and the evidence behind it. |
+| Do the saved files match the run’s manifest? | `manifest.json` lists the other four files, their sizes, and their SHA-256 digests. |
 
-```mermaid
-flowchart LR
-    subgraph "Observe & Interpret"
-        O["observe events"] --> I["intuition hints"]
-    end
-    I --> P{"direction / plan"}
-    P -->|governed| A["act / tool call"]
-    A --> R["reflect"]
-    R --> L["learn signal"]
-    L --> M["memory + insight"]
-    M --> O
-```
+### Evaluating a policy
 
-## Artifact layout
+A policy can behave exactly as written and still block a harmless request. To test the distinction, first check the veto in the saved episode.
 
-The terminal bundle includes the final marker and manifest. By default, Noēsis writes artifacts under `.noesis/episodes/`:
+<details>
+<summary>Check the original veto and its event links in Python</summary>
 
-```text
-.noesis/
-  episodes/
-    ep_.../
-      events.jsonl
-      summary.json
-      state.json
-      final.json
-      manifest.json
-      learn.jsonl     # optional
-      prompts.jsonl   # optional
-      snapshots/      # workspace verification only
-        pre.json
-        post.json
-```
-
-## Governed side effects
-
-```python
-import noesis as ns
-from noesis.exceptions import NoesisVeto
-
-
-def run_shell(*, command: str, cwd: str | None = None, timeout_ms: int | None = None):
-    return {"stdout": "ok", "stderr": "", "exit_code": 0, "command": command}
-
-
-ns.set(
-    shell_executor=run_shell,
-    governance_mode="enforce",
-    governance_pause_on_veto=True,
-)
-
-try:
-    result = ns.governed_act(
-        goal="List repository files",
-        kind="shell",
-        payload={
-            "command": "ls -a",
-            "cwd": ".",
-            "timeout_ms": 2000,
-        },
-    )
-    print(result)
-except NoesisVeto as veto:
-    print(f"Blocked by governance: {veto.advice}")
-```
-
-## Workspace verification
-
-Use `verify=...` with a workspace root to assert expected file changes. The
-runtime writes pre/post workspace snapshots and records verification state in
-the episode artifacts.
-
-```python
-import noesis as ns
-
-verify = (
-    ns.file_exists("canary-rollout.json"),
-    ns.file_contains("canary-rollout.json", '"canary": true'),
-    ns.only_modified(["canary-rollout.json"]),
-)
-
-episode_id = ns.solve(
-    task="Update rollout config",
-    using="my.module:adapter_fn",
-    workspace="./repo",
-    verify=verify,
-)
-```
-
-Common constraints:
-
-- `file_exists(path)` requires a file to exist after the run.
-- `file_contains(path, text)` matches literal text. It does not evaluate regular
-  expressions; compiled patterns must be passed with `literal=True`, which
-  matches the pattern text.
-- `only_modified(paths)` fails when files outside the allowlist change.
-- `no_modifications()` requires a clean post-run workspace.
-
-## Pause, checkpoint, and continue
-
-A paused run keeps its event log, state and checkpoint. An active integration
-can call `ns.interrupt()` and `ns.checkpoint()` before the run seals. A paused
-approval workflow may already have a checkpoint. Keep its ID with the run ID.
-
-```python
-import noesis as ns
-
-def continue_after_review(episode_id, checkpoint_id, adapter):
-    # The review handler has persisted approval for the pending draft.
-    return ns.resume_run(episode_id, checkpoint_id=checkpoint_id, using=adapter)
-```
-
-Use the original storage and adapter. The runtime checks the event offset,
-last event ID, state hash and artifact digest before continuing. A sealed run
-cannot resume. Use `ns.resume()` only to record a lifecycle transition without
-continuing execution.
-
-## Group runs by process
+Run this in the same shell while `$episode` still holds the vetoed run’s ID.
 
 ```bash
-noesis run "Draft release notes" --process release-docs
-noesis processes --process release-docs
-noesis runs --process release-docs
+python - "$episode" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import noesis as ns
+
+episode = sys.argv[1]
+events = list(ns.events.read(episode))
+by_id = {event["id"]: event for event in events if event.get("id")}
+(act,) = [event for event in events if event["phase"] == "act"]
+direction = by_id[act["caused_by"]]
+decision = by_id[direction["caused_by"]]
+
+assert decision["phase"] == "governance"
+assert decision["payload"]["rule_id"] == "rules.veto.danger"
+assert decision["payload"]["decision"] == "veto"
+assert direction["phase"] == "direction"
+assert act["payload"]["outcome"] == "blocked"
+
+state = json.loads((Path("runs") / episode / "state.json").read_text())
+assert state["outcomes"]["status"] == "vetoed"
+assert state["outcomes"]["actions"] == []
+print("Verified the veto and its link to the blocked action.")
+PY
 ```
 
-Use `ns.run("Draft release notes", process="release-docs")` in Python.
-In the same workspace, repeated runs share a process ID and receive
-distinct run indexes. Each episode keeps its own artifact directory.
+</details>
 
-## Install
+For a control, remove `marked DANGER` from `demo.py` and run it again. The same harmless request now passes the rule. Keep both episode IDs and compare decisions and outcomes before aggregating success rates.
 
-Python >= 3.11.
+For **replay**, `noesis diagnostics replay` compares two saved episode directories without executing the workflow again. Version 1.0.0 compares summaries byte for byte and normalizes selected fields in the state, manifest, and events. Fresh IDs or timings can produce drift even when the policy decisions agree. Use assertions on specific fields to test behavior.
+
+## Existing users
+
+Install **`noesis-core`** from PyPI. The Python import is **`noesis`** and the CLI command is **`noesis`**. If you already run a source checkout, evaluate the wheel in a separate environment outside the repository. Check which package and module your shell is using before changing a working setup.
 
 ```bash
-git clone https://github.com/saraeloop/noesis.git
-cd noesis
-uv tool install .
-# or: pipx install .
+python -m pip show noesis-core
+python -c "import noesis; print(noesis.__file__)"
+noesis version
 ```
 
-Run the demo:
+| Version | Where to look |
+| --- | --- |
+| [PyPI 1.0.0](https://pypi.org/project/noesis-core/1.0.0/) | The [release source](https://github.com/saraeloop/noesis/tree/8d604e57bbc9335f49c62b39b8b481969b70cadf) uses `runs/<episode_id>/` by default. The veto in this example is terminal. |
+| [Development branch](https://github.com/saraeloop/noesis/tree/main) | The [current docs](https://docs.noesis.systems/) describe `.noesis/episodes/<episode_id>/` and a `final.json` marker for terminal runs. Same-run approval requires an integration that prepares a tool invocation and persists the review decision. |
 
-```bash
-uv run python examples/demo.py
-```
+The [Go terminal interface](noesis-tui/README.md) builds separately. The Python wheel includes `noesis view`.
 
-## Who it's for
+Plans for 1.0.1 are provisional. Check [PyPI](https://pypi.org/project/noesis-core/) for published versions.
 
-**Builders / platform teams**: wrap LangGraph, CrewAI, or custom graphs with observable cognition and governed execution without rewriting your orchestrator.
+## Guides and examples
 
-**Applied researchers**: collect structured traces for benchmarks, ablations, evaluation, and papers.
+| Goal | Start here |
+| --- | --- |
+| Explore the 1.0.0 release | [Demo](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/examples/demo.py) · [Planner modes and governance](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/docs/app/guides/governance/page.mdx) · [CLI reference](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/docs/app/reference/cli/page.mdx) |
+| Integrate a workflow on `main` | [Adapters](https://docs.noesis.systems/guides/integrate-adapters) · [Human approval](https://docs.noesis.systems/guides/human-in-the-loop) · [Examples](examples/README.md) |
+| Design an evaluation on `main` | [Event reference](https://docs.noesis.systems/reference/events) · [Artifacts](https://docs.noesis.systems/explanation/artifacts) · [Determinism and replay](https://docs.noesis.systems/explanation/determinism) |
 
-**Ops / compliance / platform governance**: review immutable JSON artifacts showing what happened, what changed, and why side effects were allowed or blocked.
+## Contributing and support
 
-**Anyone deploying agents that act on real systems**: file writes, shell execution, API calls, config changes.
+[Report a bug](https://github.com/saraeloop/noesis/issues) with the package version, a minimal synthetic task, and the outcome you expected. Review traces for sensitive inputs before sharing them. Follow the [contribution guide](CONTRIBUTING.md) for local checks and the [security policy](SECURITY.md) for private reports.
 
-## Docs and links
-
-- [Quickstart](docs/quickstart.mdx)
-- [Artifacts](docs/explanation/artifacts.mdx) and [event schema](docs/reference/events.mdx)
-- [Python API](docs/reference/python-api.mdx) and [CLI](docs/reference/cli.mdx)
-- [Process registry](docs/reference/process-registry.mdx)
-- [Examples](examples/README.md)
-
-## Status
-
-- Package: `noesis` v1.0.0
-- [Versioned artifact schemas](docs/schema/)
-- Python: >= 3.11
-- CI: contracts, schema guard, and release preparation run in GitHub Actions
-
-## Community and support
-
-Issues and discussions live on GitHub. Contributions are welcome. See `CONTRIBUTING.md`.
-
-## Security
-
-Report vulnerabilities privately through GitHub Security Advisories. See `SECURITY.md`.
-
-## License
-
-Apache 2.0. See `LICENSE`.
-
-Copyright 2025 Sara Loera
+[Apache License 2.0](LICENSE) · Copyright 2025 Sara Loera
