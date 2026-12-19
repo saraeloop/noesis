@@ -7,45 +7,39 @@ Determinism is optional. Use it when you need stable traces for evals, regressio
 
 ## Quick setup: seed-based determinism
 
-The easiest way to get repeatable behavior is to fix a seed on your session:
+Pass a seed to the run. The runtime records it in `summary.json`.
 
 ```python
 import noesis as ns
-from noesis.runtime.session import SessionBuilder
 
-session = (
-    SessionBuilder.from_env()
-    .with_determinism(seed=42)
-    .build()
-)
-
-ep = session.run("Summarize incident INC-1234")
+ep = ns.run("Summarize incident INC-1234", seed=42)
+assert ns.summary.read(ep)["seed"] == 42
 ```
 
-With a deterministic model/tooling stack, runs with the same seed will produce the same episode trajectory and metrics. The seed is recorded in `summary.json`.
+A seed alone cannot reproduce wall-clock timings, episode IDs, or responses from external tools and models.
 
 ## Stricter reproducibility (clock + RNG)
 
-If you need fully stable timings/IDs (e.g., evals in CI), add a deterministic clock and RNG:
+For replay tests, pass a fixed-step clock and a seeded random number generator to the session builder. You can also supply the timestamp used to generate the episode ID.
 
 ```python
-import noesis as ns
+from datetime import datetime, timezone
 from noesis.runtime.session import SessionBuilder
 from noesis.runtime.determinism import DeterministicClock, DeterministicRNG
 
-clock = DeterministicClock.from_start("2024-01-15T10:30:00Z", tick_ms=10)
-rng = DeterministicRNG(seed=42)
-
+start = datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc)
 session = (
     SessionBuilder.from_env()
-    .with_determinism(clock=clock, rng=rng, episode_timestamp_ms=1705314600000)
+    .with_determinism(
+        clock=DeterministicClock(start_at=start, tick_ms=10),
+        rng=DeterministicRNG(seed=42),
+        episode_timestamp_ms=int(start.timestamp() * 1000),
+    )
     .build()
 )
 
-ep = session.run("Draft release notes")
+ep = session.run("Draft release notes", seed=42)
 ```
-
-This locks timestamps, random numbers, and episode timestamps; the configuration is reflected in `summary.json`.
 
 ## Replay and comparison
 
@@ -89,45 +83,25 @@ Run replay after changes to planners, governance, action gating, event emission,
 
 ## Golden tests (pytest)
 
-Use deterministic sessions in tests:
+Compare the checked-in episode pair from the repository root.
 
 ```python
-import json
 from pathlib import Path
-import noesis as ns
-from noesis.runtime.session import SessionBuilder
+from noesis.diagnostics import compare_runs
 
-
-def test_golden_episode():
-    session = (
-        SessionBuilder.from_env()
-        .with_determinism(seed=42)
-        .build()
-    )
-    episode_id = session.run("Generate test data")
-
-    summary = ns.summary.read(episode_id)
-    events = list(ns.events.read(episode_id))
-
-    golden = json.loads(Path("tests/golden/generate_test_data.json").read_text())
-
-    assert summary["metrics"]["success"] == golden["metrics"]["success"]
-    assert summary["metrics"]["act_count"] == golden["metrics"]["act_count"]
-    assert [e["phase"] for e in events] == [e["phase"] for e in golden["events"]]
+def test_golden_pair():
+    root = Path("tests/golden/deterministic_run")
+    (run_a,) = (root / "run_a").glob("ep_*")
+    (run_b,) = (root / "run_b").glob("ep_*")
+    result = compare_runs(run_a, run_b)
+    assert not result.is_drift, result.mismatches
 ```
 
 ## Episode ID format
 
-Episode IDs are human-readable and sortable:
-
-```
-ep_<YYYYMMDD>_<HHMMSS>_<hash>_<entropy>_s<seed>
-```
-
-- Prefix `ep_`
-- Date + time for sortability
-- Content hash + entropy for uniqueness
-- Seed suffix (`s0` if unset) for reproducibility
+An episode ID consists of `ep_` and a 26-character ULID, for example
+`ep_01JGFJJZ00CTSPE3DKFP348M8P`. The ULID encodes a timestamp and entropy.
+Read the seed from `summary.json`.
 
 ## Deterministic components (overview)
 
@@ -135,20 +109,20 @@ ep_<YYYYMMDD>_<HHMMSS>_<hash>_<entropy>_s<seed>
 | --- | --- | --- |
 | Deterministic clock | Consistent timestamps | Fixed tick intervals instead of wall clock |
 | Deterministic RNG | Reproducible random values | Seeded random number generator |
-| Deterministic IDs | Stable identifiers | UUIDv5 based on namespace + content |
+| Episode-scoped IDs | Reproducible lineage | UUIDv5 for generated decision and legacy directive IDs |
 | Canonical JSON | Byte-identical output | Sorted keys, consistent formatting |
 
-Direction/governance events use deterministic UUIDv5 IDs so the same inputs produce the same identifiers, making replay comparisons reliable.
+The runtime derives `directive_id` and `governance_id` from content. The separate `legacy_directive_id` and `decision_id` values depend on the episode ID. See [Artifacts](/explanation/artifacts) for how to match action candidates.
 
 ## Advanced: canonical JSON
 
 Artifacts use canonical JSON so the same data yields the same bytes:
 
 ```python
-from noesis.runtime.determinism import canonical_dumps
+from noesis.runtime.serialization import canonical_dumps
 
 payload = {"b": 2, "a": 1, "c": [3, 1, 2]}
-assert canonical_dumps(payload) == canonical_dumps(payload)
+assert canonical_dumps(payload) == canonical_dumps({"c": [3, 1, 2], "a": 1, "b": 2})
 ```
 
 This keeps manifest hashes and diffs stable.
