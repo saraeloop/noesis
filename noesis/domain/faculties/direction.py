@@ -24,6 +24,7 @@ from .identifiers import DirectiveIdentifier, make_directive_identifier
 from .versioning import current_version, is_compatible
 
 __all__ = [
+    "DirectionSnapshot",
     "DirectiveKind",
     "DirectiveStatus",
     "DirectiveDiff",
@@ -31,6 +32,14 @@ __all__ = [
     "DirectedIntuition",
     "planner_directive_from_intuition",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionSnapshot:
+    """Advisory inputs for a graph mapper, in the order recorded by Plan."""
+
+    plan: tuple[str, ...]
+    assessment: IntuitionAssessment | None
 
 
 class DirectiveKind(str, Enum):
@@ -243,7 +252,7 @@ class DirectedIntuition(Intuition):
             risk_level=risk_level,
             salience_signals=tuple(salience_signals or ()),
             strategy_hints=tuple(strategy_hints or ()),
-            tool_constraints=tuple(tool_constraints or ()),
+            tool_constraints=tuple(tool_constraints) if tool_constraints is not None else None,
             scrutiny_level=scrutiny_level,
         )
 
@@ -275,7 +284,7 @@ class DirectedIntuition(Intuition):
             risk_level=risk_level,
             salience_signals=tuple(salience_signals or ()),
             strategy_hints=tuple(strategy_hints or ()),
-            tool_constraints=tuple(tool_constraints or ()),
+            tool_constraints=tuple(tool_constraints) if tool_constraints is not None else None,
             scrutiny_level=scrutiny_level,
         )
 
@@ -309,7 +318,7 @@ class DirectedIntuition(Intuition):
             risk_level=risk_level,
             salience_signals=tuple(salience_signals or ()),
             strategy_hints=tuple(strategy_hints or ()),
-            tool_constraints=tuple(tool_constraints or ()),
+            tool_constraints=tuple(tool_constraints) if tool_constraints is not None else None,
             scrutiny_level=scrutiny_level,
         )
 

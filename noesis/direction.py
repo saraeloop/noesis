@@ -7,12 +7,14 @@ Most users observe directive artifacts in events.jsonl. This module exports:
 
 from noesis.domain.faculties.direction import (
     DirectedIntuition,
+    DirectionSnapshot,
     DirectiveKind,
     DirectiveStatus,
 )
 
 __all__ = [
     "DirectedIntuition",
+    "DirectionSnapshot",
     "DirectiveKind",
     "DirectiveStatus",
 ]

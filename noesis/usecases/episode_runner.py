@@ -20,11 +20,13 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from noesis.domain.planner.interfaces import (
     Actuator,
     ActuationResult,
+    DirectionHandoff,
     EventBus,
     Planner,
 )
 from noesis.domain.planner.meta import MetaPlanner
 from noesis.domain.faculties.direction import (
+    DirectionSnapshot,
     DirectiveStatus,
     PlannerDirective,
     planner_directive_from_intuition,
@@ -189,6 +191,7 @@ class EpisodeRequest:
     beliefs: tuple[str, ...]
     context: EpisodeContextPort
     using_label: str | None = None
+    direction_handoff: DirectionHandoff | None = None
 
     @property
     def episode_id(self) -> str:
@@ -663,7 +666,7 @@ class EpisodeRunner:
         intuition_result = self._run_intuition(request, state, observe_event.event_id)
         signals = tuple(request.beliefs) + intuition_result.signals
         _ = self._run_interpret(request, signals, caused_by=intuition_result.event_id)
-        plan, plan_event, direction_event_id = self._run_plan(
+        plan, plan_event, direction_event_id, handoff = self._run_plan(
             request,
             state,
             signals,
@@ -671,7 +674,7 @@ class EpisodeRunner:
             intuition_event_id=intuition_result.event_id,
         )
         return self._execute_from_plan(
-            request=request,
+            request=replace(request, direction_handoff=handoff),
             state=state,
             plan=plan,
             plan_anchor=plan_event.event_id,
@@ -687,7 +690,7 @@ class EpisodeRunner:
         intuition_result = self._run_intuition(request, state, observe_event.event_id)
         signals = tuple(request.beliefs) + intuition_result.signals
         _ = self._run_interpret(request, signals, caused_by=intuition_result.event_id)
-        plan, plan_event, direction_event_id = self._run_plan(
+        plan, plan_event, direction_event_id, handoff = self._run_plan(
             request,
             state,
             signals,
@@ -695,7 +698,7 @@ class EpisodeRunner:
             intuition_event_id=intuition_result.event_id,
         )
         return await self._execute_from_plan_async(
-            request=request,
+            request=replace(request, direction_handoff=handoff),
             state=state,
             plan=plan,
             plan_anchor=plan_event.event_id,
@@ -969,7 +972,7 @@ class EpisodeRunner:
         *,
         intuition: IntuitionAssessment | None = None,
         intuition_event_id: UUID | None = None,
-    ) -> tuple[list[PlanStep], CognitiveEvent, Optional[UUID]]:
+    ) -> tuple[list[PlanStep], CognitiveEvent, UUID | None, DirectionHandoff | None]:
         verb = CognitiveVerb.PLAN
         context = request.context
         self._hooks.before_phase(verb, context)
@@ -1003,6 +1006,12 @@ class EpisodeRunner:
             source="planner.minimal",
             updated_at=plan_updated_at,
         )
+        snapshot = None
+        if directive and directive.applied and directive.status is DirectiveStatus.APPLIED:
+            snapshot = DirectionSnapshot(
+                plan=tuple(f"{step.kind.value}:{step.description}" for step in plan),
+                assessment=intuition,
+            )
         plan_event = self._deps.event_bus.emit_plan(
             steps=plan,
             rationale=rationale,
@@ -1019,7 +1028,15 @@ class EpisodeRunner:
                 directive=directive,
                 caused_by=plan_anchor,
             )
-        return plan, plan_event, direction_event_id
+        handoff = None
+        if snapshot is not None and direction_event_id is not None:
+            handoff = DirectionHandoff(
+                snapshot=snapshot,
+                direction_event_id=direction_event_id,
+                plan_event_id=plan_anchor,
+                intuition_event_id=intuition_event_id,
+            )
+        return plan, plan_event, direction_event_id, handoff
 
     def _run_act(
         self,

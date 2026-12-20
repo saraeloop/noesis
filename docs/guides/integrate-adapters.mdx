@@ -243,6 +243,66 @@ If you need to map the input task string to a structured payload, you can:
 - wrap the target and do the mapping inside your wrapper, or
 - if supported by the invocation path you're using, define a `__noesis_input_mapper__` callable that transforms the task before invocation.
 
+## Pass Direction to a graph
+
+On the development line, a graph passed to `ns.solve` or `ns.solve_async` can
+declare a synchronous `__noesis_direction_mapper__`. It takes precedence over
+`__noesis_input_mapper__` on that graph. Existing task-only mappers keep their
+single argument. Framework wrappers do not automatically forward this hook.
+
+```python
+import noesis as ns
+from noesis.direction import DirectionSnapshot, DirectedIntuition
+from noesis.intuition import ToolConstraint
+
+
+class Review(DirectedIntuition):
+    def advise(self, state):
+        return self.hint(advice="Inspect only", tool_constraints=(ToolConstraint.READ_ONLY,))
+
+
+class Agent:
+    def __noesis_direction_mapper__(self, task: str, *, direction: DirectionSnapshot | None):
+        return {"task": task, "guidance": direction}
+
+    def invoke(self, payload):
+        guidance = payload["guidance"]
+        return guidance.plan if guidance is not None else ()
+
+
+ns.set(planner_mode="meta")
+episode = ns.solve("Inspect the request", using=Agent(), intuition=Review())
+```
+
+The mapper runs after any configured pre-act gate and before the graph runs.
+Return a concrete payload, even when the graph itself is asynchronous. A mapper
+error fails the adapter attempt without retrying the task-only mapper.
+
+- `direction=None` means no Direction was applied and recorded for this invocation.
+  This includes minimal planning and skipped directives. The runtime does not
+  reconstruct guidance from checkpoint history.
+- `direction.plan` is an immutable tuple of the applied plan's ordered
+  `kind:description` strings. `direction.assessment` is the frozen
+  `IntuitionAssessment` used for planning, or `None` if planning had no assessment.
+- An explicit `tool_constraints=()` stays empty, including on a veto signal.
+  Omitting constraints on an Intuition event uses the policy defaults.
+  Unknown constraint values raise an error. When inspecting older traces, a
+  missing field cannot establish that an empty list was delivered.
+
+The Direction event records planning. On the concrete adapter Act event,
+`payload["x-direction-handoff"]` records successful mapper return.
+When `delivered` is true, follow `direction_event_id` to the recorded assessment,
+`plan_event_id` to the applied steps and, when present, `intuition_event_id` to
+the source. False means the mapper received `None`. A task-only mapper, a
+failed mapper or an enforced veto produces no receipt. Check the Act outcome
+separately. A graph can fail after mapping or discard guidance. To establish
+agent receipt, capture its input before its first proposal.
+
+The graph controls how it renders guidance. Keep diagnostic IDs out of prompts.
+Guidance supplies no permissions or approvals and leaves tool declarations
+unchanged. Governance still evaluates the adapter candidate under the configured
+mode. Calls a graph makes internally require their own enforcement.
+
 ## Plain functions
 
 The simplest adapter is a plain Python function:

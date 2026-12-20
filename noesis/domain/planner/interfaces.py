@@ -14,7 +14,7 @@ from uuid import UUID
 from ..action_candidates import ActionCandidate
 from ..faculties.intuition import IntuitionAssessment
 from ..state import ActionRecord, CognitiveEvent, CognitiveMetrics, NoesisState, PlanStep, StepStatus
-from noesis.domain.faculties.direction import PlannerDirective
+from noesis.domain.faculties.direction import DirectionSnapshot, PlannerDirective
 from noesis.domain.faculties.governance import GovernanceResult
 
 
@@ -128,6 +128,16 @@ class EventBus(Protocol):
         caused_by: UUID | None = None,
     ) -> None:
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionHandoff:
+    """Keep event references outside the graph's steering input."""
+
+    snapshot: DirectionSnapshot
+    direction_event_id: UUID
+    plan_event_id: UUID
+    intuition_event_id: UUID | None
 
 
 class EpisodeRequest(Protocol):

@@ -98,6 +98,11 @@ class RuntimeEventBus(EventBus):
         caused_by: UUID | None = None,
     ) -> UUID:
         payload = directive.to_mapping()
+        # Only the live planner knows that an empty value was actually assessed.
+        # Keep historical, possibly incomplete, directive mappings sparse.
+        if directive.intuition_event_id is not None:
+            for key in ("tool_constraints", "strategy_hints", "salience_signals", "evidence_ids"):
+                payload.setdefault(key, [])
         payload["policy"] = directive.policy_id
         return self.emit_direction_payload(
             payload=payload,

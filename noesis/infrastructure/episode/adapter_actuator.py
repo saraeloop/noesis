@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Sequence
 import inspect
 
-from noesis.domain.planner.interfaces import ActuationResult, Actuator, EpisodeRequest, EventBus
+from noesis.domain.planner.interfaces import ActuationResult, Actuator, DirectionHandoff, EpisodeRequest, EventBus
 from noesis.domain.state import NoesisState
 
 EXCERPT_IN_LEN: int = 120
@@ -16,6 +16,33 @@ EXCERPT_OUT_LEN: int = 400
 def _resolve_input_mapper(graph: Any) -> Optional[Callable[[str], Any]]:
     mapper = getattr(graph, "__noesis_input_mapper__", None)
     return mapper if callable(mapper) else None
+
+
+def _map_input(
+    graph: Any, mapper: Callable[[str], Any] | None, request: EpisodeRequest,
+) -> tuple[Any, dict[str, Any]]:
+    # Only an explicit declaration opts in. Dynamic proxies may synthesize any attribute.
+    direction_mapper = None
+    if inspect.getattr_static(graph, "__noesis_direction_mapper__", None) is not None:
+        direction_mapper = getattr(graph, "__noesis_direction_mapper__", None)
+    if direction_mapper is None:
+        return (mapper(request.goal) if mapper else request.goal), {}
+
+    handoff: DirectionHandoff | None = getattr(request, "direction_handoff", None)
+    direction = handoff.snapshot if handoff else None
+    payload = direction_mapper(request.goal, direction=direction)
+    if inspect.isawaitable(payload) or inspect.isgenerator(payload) or inspect.isasyncgen(payload):
+        if inspect.iscoroutine(payload):
+            payload.close()
+        raise TypeError("Direction mappers must return a payload synchronously")
+    # A successful mapper return establishes receipt at this boundary only.
+    receipt: dict[str, Any] = {"boundary": "mapper", "delivered": handoff is not None}
+    if handoff:
+        receipt["direction_event_id"] = str(handoff.direction_event_id)
+        receipt["plan_event_id"] = str(handoff.plan_event_id)
+        if handoff.intuition_event_id is not None:
+            receipt["intuition_event_id"] = str(handoff.intuition_event_id)
+    return payload, {"x-direction-handoff": receipt}
 
 
 def _invoke_graph(graph: Any, payload: Any) -> Any:
@@ -50,7 +77,7 @@ class AdapterActuator(Actuator):
     ) -> ActuationResult:
         input_text = request.goal
         input_excerpt = str(input_text)[:EXCERPT_IN_LEN]
-        payload = self.input_mapper(input_text) if self.input_mapper else input_text
+        payload, extensions = _map_input(self.graph, self.input_mapper, request)
 
         summary: str | None = None
         reasons: list[str] = []
@@ -72,6 +99,7 @@ class AdapterActuator(Actuator):
             input_excerpt=input_excerpt,
             result_status="ok" if success else "error",
             step_id=plan[-1].id if plan else None,
+            extensions=extensions,
         )
         event_bus.emit_action(action)
 
@@ -120,7 +148,7 @@ class AsyncAdapterActuator(Actuator):
     ) -> ActuationResult:
         input_text = request.goal
         input_excerpt = str(input_text)[:EXCERPT_IN_LEN]
-        payload = self.input_mapper(input_text) if self.input_mapper else input_text
+        payload, extensions = _map_input(self.graph, self.input_mapper, request)
 
         summary: str | None = None
         reasons: list[str] = []
@@ -142,6 +170,7 @@ class AsyncAdapterActuator(Actuator):
             input_excerpt=input_excerpt,
             result_status="ok" if success else "error",
             step_id=plan[-1].id if plan else None,
+            extensions=extensions,
         )
         event_bus.emit_action(action)
 
