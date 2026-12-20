@@ -14,8 +14,12 @@ from ruamel.yaml import YAML
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_SRC_DIR = BASE_DIR / "internal_docs" / "schema"
+if not SCHEMA_SRC_DIR.is_dir():
+    SCHEMA_SRC_DIR = BASE_DIR / "internals" / "schema"
 MIG_SCHEMA_FILES = ["MIGRATIONS.schema.md", "MIGRATIONS.md"]
 MIG_KPI_FILES = ["MIGRATIONS.kpi.md", "MIGRATIONS.md"]
+MIG_SCHEMA_FILES += [f"internals/releases/{name}" for name in MIG_SCHEMA_FILES]
+MIG_KPI_FILES += [f"internals/releases/{name}" for name in MIG_KPI_FILES]
 PRIORITY = {5: 4, 4: 3, 3: 2, 2: 1}
 _yaml = YAML(typ="safe")
 
@@ -80,6 +84,8 @@ def _load_yaml_from_git(rev: str, path: str) -> Optional[Dict[str, Any]]:
 
 
 def _extract_meta(data: Dict[str, Any]) -> Dict[str, Any]:
+    if "$schema_name" in data and "$schema_version" in data:
+        return {"name": data["$schema_name"], "version": data["$schema_version"]}
     section = data.get("schema")
     if not isinstance(section, dict):
         raise ValueError("schema block missing")
@@ -141,7 +147,9 @@ def run_guard(base_ref: Optional[str] = None) -> List[SchemaGuardFinding]:
         old_payload: Any = None
         new_payload: Any = None
 
-        if "json_schema" in head_data:
+        if "$schema_name" in head_data:
+            new_payload = head_data
+        elif "json_schema" in head_data:
             new_payload = head_data.get("json_schema")
         elif "kpis" in head_data:
             new_payload = head_data.get("kpis")
@@ -151,7 +159,7 @@ def run_guard(base_ref: Optional[str] = None) -> List[SchemaGuardFinding]:
         if base_data:
             base_meta = _extract_meta(base_data)
             old_version = base_meta.get("version")
-            old_payload = base_data.get("json_schema") if "json_schema" in base_data else base_data.get("kpis")
+            old_payload = base_data.get("json_schema", base_data.get("kpis", base_data))
 
         if base_data is None:
             continue
