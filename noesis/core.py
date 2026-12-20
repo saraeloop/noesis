@@ -70,6 +70,7 @@ from .usecases.episode_runner import (
     EpisodeDependencies,
     EpisodeInstrumentation,
     EpisodeRequest,
+    EpisodeResult,
     ResumeAnchor,
     EpisodeRunner,
 )
@@ -108,7 +109,7 @@ from .usecases.snapshot_artifacts import SnapshotArtifactWriter
 from .usecases.memory_sync import persist_episode_memory
 from .usecases.finalization import FinalizationWriter, map_outcome_to_final_contract
 from .usecases.process_registry import ProcessRegistryService, STALE_TTL_SECONDS
-from .usecases.run_lifecycle import create_run_lifecycle_service
+from .usecases.run_lifecycle import RunLifecycleService, create_run_lifecycle_service
 from .domain.artifacts.finalization import FinalizationRecord, FINAL_FILE_NAME
 from .domain.run_lifecycle import ResumeAdapterMismatchError, ResumeAdapterRequiredError
 from .context import RuntimeContext, get_context
@@ -221,6 +222,22 @@ def _latest_event_id(run_dir: Path) -> str | None:
         return None
     event_id = events[-1].get("id")
     return event_id if isinstance(event_id, str) and event_id.strip() else None
+
+
+def _persist_pause(
+    setup: _EpisodeRuntime, result: EpisodeResult, lifecycle: RunLifecycleService | None,
+) -> None:
+    ensure_learn_file(setup.ctx.run_dir)
+    result.state.set_links(**derive_state_links(terminal=False))
+    setup.state_repo.persist(result.state)
+    pending = result.pending_checkpoint
+    if pending is not None:
+        if lifecycle is None:
+            raise RuntimeError("missing lifecycle service for reserved checkpoint")
+        lifecycle.checkpoint(
+            setup.ctx.episode_id, caused_by=pending.interrupt_id, reserved_id=pending.checkpoint_id,
+        )
+        lifecycle.load_checkpoint_for_resume(setup.ctx.episode_id, checkpoint_id=pending.checkpoint_id)
 
 
 def _emit_state_projection(
@@ -1197,12 +1214,8 @@ def _run_episode(
             "message": message_value,
         }
         if status_value in _NONTERMINAL_RUN_STATUSES:
-            state = result.state
-            ensure_learn_file(setup.ctx.run_dir)
-            links = derive_state_links(terminal=False)
-            state.set_links(**links)
-            setup.state_repo.persist(state)
-            if actuation_bindings is not None:
+            _persist_pause(setup, result, lifecycle_service)
+            if result.pending_checkpoint is None and actuation_bindings is not None:
                 actuator = actuation_bindings.actuator
                 if isinstance(actuator, ToolContractContinuationActuator) and actuator.pause_required:
                     lifecycle = create_run_lifecycle_service(
@@ -1386,17 +1399,14 @@ async def _run_episode_async(
             "message": message_value,
         }
         if status_value in _NONTERMINAL_RUN_STATUSES:
-            state = result.state
-            ensure_learn_file(setup.ctx.run_dir)
-            links = _emit_state_projection(
+            _persist_pause(setup, result, lifecycle_service)
+            _emit_state_projection(
                 setup=setup,
                 status=status_value,
                 summary=result.outcome.summary,
                 metrics=result.outcome.metrics,
                 terminal=False,
             )
-            state.set_links(**links)
-            setup.state_repo.persist(state)
             return setup.ctx.episode_id
 
         existing_events = read_events(setup.ctx.run_dir)

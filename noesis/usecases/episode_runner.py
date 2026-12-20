@@ -221,6 +221,17 @@ class IntuitionRunResult:
     assessment: IntuitionAssessment | None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingCheckpoint:
+    checkpoint_id: str
+    interrupt_id: str
+
+
+@dataclass(slots=True)
+class _VetoPause(ActuationResult):
+    pending: PendingCheckpoint
+
+
 @dataclass(slots=True)
 class EpisodeResult:
     state: NoesisState
@@ -229,6 +240,7 @@ class EpisodeResult:
     adapter_result: AdapterResult
     verification_outcome: OutcomeStatus
     verification: dict[str, object | None]
+    pending_checkpoint: PendingCheckpoint | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,6 +474,7 @@ class EpisodeRunner:
                 adapter_result=adapter_result,
                 verification_outcome=verification_outcome,
                 verification=verification.to_dict(),
+                pending_checkpoint=actuation.pending if isinstance(actuation, _VetoPause) else None,
             )
 
         reflect_event = self._run_reflect(actuation, plan_anchor)
@@ -600,6 +613,7 @@ class EpisodeRunner:
                 adapter_result=adapter_result,
                 verification_outcome=verification_outcome,
                 verification=verification.to_dict(),
+                pending_checkpoint=actuation.pending if isinstance(actuation, _VetoPause) else None,
             )
 
         reflect_event = self._run_reflect(actuation, plan_anchor)
@@ -1451,17 +1465,15 @@ class EpisodeRunner:
         interrupt_parent = str(caused_by) if caused_by is not None else None
         interrupt_id = service.interrupt(
             context.episode_id,
-            reason=governance_result.message or "Governance veto; awaiting approval",
+            reason=governance_result.message or "Governance veto",
             caused_by=interrupt_parent,
         )
-        checkpoint = service.checkpoint(
-            context.episode_id,
-            caused_by=interrupt_id,
-        )
-        checkpoint_id = checkpoint.checkpoint_id
-        base_message = governance_result.message or "Governance veto; awaiting approval"
+        # The ID belongs in state, but the checkpoint must hash that final state.
+        checkpoint_id = service.reserve_checkpoint_id()
+        base_message = governance_result.message or "Governance veto"
         summary = f"{base_message} (paused at checkpoint {checkpoint_id})"
-        return ActuationResult(
+        return _VetoPause(
+            pending=PendingCheckpoint(checkpoint_id, interrupt_id),
             status="interrupted",
             summary=summary,
             metrics={},

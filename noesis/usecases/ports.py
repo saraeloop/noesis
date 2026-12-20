@@ -116,11 +116,15 @@ class RunLifecyclePort(Protocol):
     ) -> str:
         ...
 
+    def reserve_checkpoint_id(self) -> str:
+        ...
+
     def checkpoint(
         self,
         run_id: str,
         *,
         caused_by: str | None = None,
+        reserved_id: str | None = None,
     ) -> RunCheckpoint:
         ...
 
