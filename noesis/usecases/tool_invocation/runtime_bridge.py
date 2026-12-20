@@ -28,6 +28,7 @@ from noesis.trace.events import read_events, write_event
 from noesis.usecases.governed_actuation import EpisodeActuationBindings
 
 from .execute_prepared_tool_invocation import execute_prepared_tool_invocation
+from .review import ReviewGuard
 from .models import ToolInvocationInput
 from .ports import (
     ApprovalDecisionRepositoryPort,
@@ -56,6 +57,7 @@ class ToolRuntimeBridgePorts:
     authenticator: ToolAuthenticatorPort | None = None
     authorizer: ToolAuthorizerPort | None = None
     preflight: ToolPreflightPort | None = None
+    review_guard: ReviewGuard | None = None
 
 
 @dataclass(slots=True)
@@ -182,6 +184,7 @@ class ToolContractContinuationActuator(Actuator):
                 approval_repository=self.ports.approval_repository,
                 idempotency_store=self.ports.idempotency_store,
                 dispatch=self.ports.dispatch,
+                review_guard=self.ports.review_guard,
                 event_recorder=recorder,
             )
         except (ApprovalDecisionRequiredError, ApprovalDecisionBindingError) as exc:

@@ -109,6 +109,7 @@ class ToolApprovalDecision:
     impact_hash: str | None = None
     approver_id: str | None = None
     approval_token_ref: str | None = None
+    expires_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

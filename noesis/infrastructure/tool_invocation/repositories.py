@@ -239,6 +239,7 @@ def _approval_from_dict(payload: Mapping[str, Any]) -> ToolApprovalDecision:
         impact_hash=_string_or_none(payload.get("impact_hash")),
         approver_id=_string_or_none(payload.get("approver_id")),
         approval_token_ref=_string_or_none(payload.get("approval_token_ref")),
+        expires_at=_string_or_none(payload.get("expires_at")),
     )
 
 

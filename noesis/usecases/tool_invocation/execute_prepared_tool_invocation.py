@@ -22,6 +22,7 @@ from noesis.domain.tool_contract.event_names import (
 )
 from noesis.domain.tool_contract.reason_codes import IDEMPOTENCY_CONFLICT, IDEMPOTENCY_REPLAY
 
+from .review import ReviewGuard
 from .ports import (
     ApprovalDecisionRepositoryPort,
     IdempotencyStorePort,
@@ -32,7 +33,9 @@ from .ports import (
 
 
 def require_bound_approval(
-    prepared: PreparedToolInvocation, approval_repository: ApprovalDecisionRepositoryPort
+    prepared: PreparedToolInvocation,
+    approval_repository: ApprovalDecisionRepositoryPort,
+    review_guard: ReviewGuard | None = None,
 ) -> ToolApprovalDecision:
     """Check the stored review without writing events or consuming the draft."""
     run_id, draft_id = prepared.run_id, prepared.draft_id
@@ -49,10 +52,13 @@ def require_bound_approval(
         raise ApprovalDecisionBindingError("approval decision request_id does not match prepared intent")
     if decision.candidate_id != prepared.governance.candidate_id:
         raise ApprovalDecisionBindingError("approval decision candidate_id does not match prepared intent")
-    if decision.reviewed_fingerprint != prepared.payload.request_fingerprint:
+    expected = review_guard.fingerprint if review_guard else prepared.payload.request_fingerprint
+    if decision.reviewed_fingerprint != expected:
         raise ApprovalDecisionBindingError("approval decision fingerprint does not match prepared intent")
     if prepared.preflight is not None and decision.impact_hash != prepared.preflight.impact_hash:
         raise ApprovalDecisionBindingError("approval decision impact hash does not match prepared intent")
+    if review_guard:
+        review_guard.check(prepared, decision)
     return decision
 
 
@@ -65,6 +71,7 @@ def execute_prepared_tool_invocation(
     idempotency_store: IdempotencyStorePort,
     dispatch: ToolDispatchPort,
     event_recorder: ToolEventRecorderPort,
+    review_guard: ReviewGuard | None = None,
 ) -> ToolExecutionResult:
     """Load, validate, and execute a prepared invocation by durable identity."""
 
@@ -74,13 +81,23 @@ def execute_prepared_tool_invocation(
             f"prepared invocation not found for run_id={run_id!r}, draft_id={draft_id!r}"
         )
 
-    if prepared.governance.requires_approval:
-        decision = require_bound_approval(prepared, approval_repository)
+    binding = {}
+    if review_guard or prepared.governance.requires_approval:
+        decision = require_bound_approval(prepared, approval_repository, review_guard)
+        approval: dict[str, str | None] = {"draft_id": draft_id, "decision_id": decision.decision_id}
+        if review_guard:
+            binding = {"review_fingerprint": review_guard.fingerprint, "decision_id": decision.decision_id}
+            approval.update(
+                review_fingerprint=review_guard.fingerprint,
+                approver_id=decision.approver_id,
+                expires_at=decision.expires_at,
+                impact_hash=decision.impact_hash,
+            )
         event_recorder.record(
             run_id=run_id,
             request_id=prepared.request_id,
             event_name=TOOL_APPROVED,
-            payload={"draft_id": draft_id, "decision_id": decision.decision_id},
+            payload=approval,
         )
 
     evaluation = idempotency_store.evaluate(invocation=prepared)
@@ -117,23 +134,36 @@ def execute_prepared_tool_invocation(
         )
         return result
 
+    if review_guard:
+        # Preflight can take time. Do not dispatch on a superseded decision.
+        if approval_repository.load(run_id=run_id, draft_id=draft_id) != decision:
+            raise ApprovalDecisionBindingError("approval changed during continuation")
+        review_guard.check_expiry(decision)
     event_recorder.record(
         run_id=run_id,
         request_id=prepared.request_id,
         event_name=TOOL_EXECUTION_STARTED,
-        payload={"draft_id": draft_id, "candidate_id": prepared.governance.candidate_id},
+        payload={"draft_id": draft_id, "candidate_id": prepared.governance.candidate_id, **binding},
     )
     result = dispatch.execute(invocation=prepared)
     idempotency_store.record(invocation=prepared, result=result)
+    receipt = {}
+    if review_guard and result.output and "exit_code" in result.output:
+        # Only a completed process supplies an exit code. Never copy output streams.
+        receipt = {key: result.output[key] for key in ("argv", "cwd", "exit_code")}
     event_recorder.record(
         run_id=run_id,
         request_id=prepared.request_id,
         event_name=(
-            TOOL_EXECUTION_SUCCEEDED
-            if result.status is ExecutionStatus.SUCCEEDED
-            else TOOL_EXECUTION_FAILED
+            TOOL_EXECUTION_SUCCEEDED if result.status is ExecutionStatus.SUCCEEDED else TOOL_EXECUTION_FAILED
         ),
-        payload={"draft_id": draft_id, "execution_id": result.execution_id, "reason_code": result.reason_code},
+        payload={
+            "draft_id": draft_id,
+            "execution_id": result.execution_id,
+            "reason_code": result.reason_code,
+            **binding,
+            **receipt,
+        },
     )
     return result
 
