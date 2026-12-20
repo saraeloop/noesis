@@ -143,7 +143,7 @@ Simple mental model:
 
 - `interrupt` and `checkpoint` pause a run with audit evidence.
 - `resume` emits lifecycle evidence only (`run.resume`).
-- `resume_run` emits `run.resume` and continues execution.
+- `resume_run` emits `run.resume` on entry to continuation. A prepared tool that lacks valid authority at entry stays paused without a resume event.
 
 ```python
 event_id = ns.interrupt(
@@ -571,6 +571,25 @@ If the matching executor is not configured, `ns.governed_act(...)` raises `Value
 | `ValueError: adapter executor is not configured` | called with `kind="adapter"` before registering an executor | register one with `ns.set(adapter_executor=...)` |
 | `ValueError: unsupported action kind` | `kind` is not one of `shell` or `adapter` | use a supported kind and route custom logic through your registered executor |
 | run pauses and remains unsealed | enforce-mode veto with `governance_pause_on_veto=True` | Inspect the veto and [verify the checkpoint](#diagnose-a-rejected-checkpoint). A veto alone creates no approved tool draft. If the state hash differs, preserve the run and stop. |
+
+### Prepared subprocess approval
+
+Development builds expose `from noesis import approvals`. This path uses the current session and the same [lifecycle](#run-lifecycle-apis) and sealing code as ordinary runs.
+
+| Call | Contract |
+| --- | --- |
+| `approvals.prepare_subprocess(task, *, argv, target, timeout_ms=30000)` | Return an episode ID. Supply a local executable path and arguments as strings. The runtime resolves the executable and target, appends the target to argv, sets cwd to its parent, passes an empty environment and schedules zero retries. |
+| `approvals.pending_review(episode_id)` | Return a detached JSON-compatible dictionary with `checkpoint_id`, `invocation` and `review_fingerprint`. A policy veto without a prepared command raises `approvals.ApprovalDecisionBindingError`. |
+| `approvals.record_decision(episode_id, *, review, approver_id, approved, expires_at=None)` | Submit the original snapshot and an externally authorized boolean decision. Approval requires a timezone-aware datetime. False rejects or revokes. Return a decision ID. A mismatched snapshot raises `approvals.ApprovalDecisionBindingError`. |
+| `ns.resume_run(episode_id, checkpoint_id=review["checkpoint_id"])` | Continue the prepared action after planning if authorized. Return the same ID even when waiting. A sealed retry raises `approvals.RunSealedError`. |
+
+See the [review example and trust assumptions](/guides/human-in-the-loop). Coverage is per invocation.
+
+- **Enforced** applies to this prepared subprocess. Noēsis can prevent dispatch.
+- **Observed** applies when Noēsis receives execution evidence without assured control of the reported behavior, such as an adapter's outer result.
+- **Uncovered** includes unreported inner calls inside delegated graphs and independent external actions.
+
+The `governed_act` wrapper shares orchestration and sealing. Neither wrapper parity nor rejection of mixed graphs and tool bindings proves mediation of a graph's internal tools.
 
 ### Internal tool invocation use cases (adapter implementers)
 

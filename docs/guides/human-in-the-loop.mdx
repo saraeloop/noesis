@@ -1,60 +1,66 @@
 ---
 title: "Human-in-the-loop"
-description: "Record approval for a prepared tool action and resume the same Noēsis episode."
+description: "Review one prepared subprocess, record an external decision and continue the same episode."
 ---
 
-Human approval is a decision about a specific proposed action. Starting a second run with an “[APPROVED]” goal does not continue the original run or approve its action.
+The development package `noesis-core==1.1.0.dev0` supports one local subprocess with a declared file target. The published 1.0.0 package lacks these APIs. Ordinary `ns.run()` calls do not install an approval gate.
 
 ## Pause, review, resume
 
-This workflow applies to the tool runtime bridge's approval-gated subprocess invocations. The integration configures the bridge and review UI; calling `ns.run()` by itself does not install an approval gate.
+Use a trusted host to authenticate and authorize reviewers. Keep the review channel, approval API, clock, runtime configuration and episode files under host control. Serialize operations on an episode. The preparer's host identity is asserted by the application. The runtime does no reviewer identity lookup.
 
-1. **Pause.** The bridge prepares the invocation, pauses before dispatch, and writes a checkpoint. Keep the episode ID and checkpoint ID from that run. An already sealed run (`final.json`) cannot be reopened for this workflow.
-2. **Review.** Present the pending draft to a reviewer authorized by your application. Bind the decision to the same run, request, candidate and draft IDs. Record the fingerprint of the payload they reviewed and the preflight impact hash if present. A chat message or console confirmation alone is not a stored decision.
-3. **Resume.** Persist the decision before calling `ns.resume_run()` with that episode and checkpoint. If the user rejects or the review times out, do not resume. Do not call resume just to find out whether a decision has arrived.
+This local example uses a temporary target and a human at the terminal. The host supplies the proposal. The reviewed command receives the resolved target as its **last argument**. Arguments and file paths appear in plaintext in the review and evidence, so keep secrets out of them.
+
+```python
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+import noesis as ns
+from noesis import approvals
+
+with TemporaryDirectory() as directory:
+    target = Path(directory) / "example.txt"
+    episode = approvals.prepare_subprocess(
+        "Write a local example",
+        argv=[sys.executable, "-I", "-c",
+              "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('example')"],
+        target=target,
+    )
+    review = approvals.pending_review(episode)
+    assert not target.exists()
+    print(json.dumps(review, indent=2, sort_keys=True))
+    accepted = input("Approve this command? Type yes to continue. ") == "yes"
+    approvals.record_decision(
+        episode,
+        review=review,
+        approver_id="local-demo",
+        approved=accepted,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    if accepted:
+        ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])
+        print("Observed file contents", target.read_text() if target.exists() else None)
+```
 
 ## Apply a recorded review
 
-This example is the handoff from a trusted review handler, not a standalone demo. It expects an authenticated and authorized reviewer and a `ToolApprovalDecision` already bound to the reviewed draft. The decision and `run_dir` must refer to the same paused episode. Keep the same run storage and supply the original adapter with `using` when required.
+Present the complete snapshot returned by `pending_review`. It comes directly from the prepared invocation and includes the exact executable and arguments, target, working directory, explicit empty environment, timeout, governance settings, identities and preflight witness. In an asynchronous application, retain the snapshot shown to the reviewer. Submit that same snapshot and the external decision. Never reconstruct consent by fetching the latest draft.
 
-```python
-import noesis as ns
-from noesis.domain.tool_contract import ApprovalDecisionStatus, ToolApprovalDecision
-from noesis.infrastructure.tool_invocation.repositories import FileApprovalDecisionRepository
-
-
-def apply_review(run_dir, checkpoint_id, decision: ToolApprovalDecision, *, using=None):
-    FileApprovalDecisionRepository(run_dir=run_dir).save(decision)
-
-    if decision.status is not ApprovalDecisionStatus.APPROVED:
-        return None
-
-    return ns.resume_run(
-        decision.run_id,
-        checkpoint_id=checkpoint_id,
-        using=using,
-    )
-```
-
-The bridge verifies the approved decision against the pending invocation, including the reviewed fingerprint and any required impact hash. Do not synthesize an approval from the latest draft at resume time: if the draft or its impact changed after review, obtain a fresh decision for the changed action.
+An approval is a historical decision. The most recent decision controls eligibility. Submit `approved=False` to reject or withdraw before dispatch. A subsequent approval requires an explicit new submission with an aware expiration time. The host must prevent replay of review submissions and retain any superseded decisions it needs for audit.
 
 ## Diagnose a blocked continuation
 
-If the run paused on a governance veto, check the policy and the checkpoint
-before attempting continuation. A veto by itself grants no tool approval.
-For Slack or asynchronous reviews, pass the original IDs through the review
-handler and authenticate the reviewer before saving a decision. Keep the
-pending run ID in the review queue even if it is absent from recent runs.
+A checkpoint preserves the plan and episode. Before entering continuation and again at dispatch, the runtime checks the reviewed binding, decision, expiry, governance settings, executable contents and the declared target's contents or absence. Missing or invalid authority leaves the original checkpoint untouched at entry. A late denial can create another checkpoint for the same draft. Fetch its ID with `pending_review`. A changed command or intentionally changed file baseline needs a new preparation and review.
 
-If the runtime rejects the checkpoint, use the [checkpoint checks](/reference/python-api#diagnose-a-rejected-checkpoint).
-For a missing or mismatched draft, inspect the [adapter records](/guides/integrate-adapters#common-pitfalls).
+A plain governance veto creates no approvable command. For inconsistent state, preserve the episode and [check the checkpoint](/reference/python-api#diagnose-a-rejected-checkpoint). Use `ns.resume_run` directly for prepared tools. Calling the evidence-only `ns.resume` first can consume the lifecycle transition.
 
 ## Verify what happened
 
-- **Before approval:** the episode has a pending draft and a checkpoint, no tool execution, and no final seal.
-- **After valid approval:** the same episode ID continues, and the trace records execution of the same draft. Check the actual result and trace; a returned episode ID alone is not proof the tool ran.
-- **Rejected or timed out:** the integration does not resume the run. The action remains undispatched.
+- A returned episode ID can mean the run remains paused. Inspect `ns.paths(episode)` and check for a terminal `final.json` and `manifest.json`.
+- The pending, approved, execution-start and result events share a review fingerprint. The approval and execution events identify the decision. A start records an attempt. A completed process supplies arguments, working directory and exit code. Check the external system separately for the intended effect.
+- A sealed episode rejects sequential retry. File checks and process creation are separate operations. There is no transaction, crash-safe exactly-once execution or sandbox. The subprocess can affect resources beyond its declared target. Scripts, libraries, other files and downstream calls are outside this preflight.
 
-The repository's `tests/runtime/test_tool_invocation_runtime_bridge.py` uses a temporary file write to verify the pause, same-draft continuation, and missing or mismatched approval cases. It is a local test fixture, not a production authorization policy.
-
-See [Integrate adapters](/guides/integrate-adapters) for adapter context and the [Python API reference](/reference/python-api) for lifecycle methods.
+See [Python API](/reference/python-api#prepared-subprocess-approval) and the installed-package test in `tests/integration/test_public_approval.py`.

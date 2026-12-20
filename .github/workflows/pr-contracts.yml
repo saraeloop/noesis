@@ -229,6 +229,13 @@ jobs:
       - run: uv run --locked python -m build
         if: needs.determine-changes.outputs.contracts == 'true'
 
+      - name: Exercise public approval against the installed wheel
+        if: needs.determine-changes.outputs.contracts == 'true'
+        run: |
+          uv venv "$RUNNER_TEMP/approval"
+          uv pip install --python "$RUNNER_TEMP/approval/bin/python" dist/*.whl
+          "$RUNNER_TEMP/approval/bin/python" -I tests/integration/test_public_approval.py -v
+
   contracts-skip-note:
     name: contracts checks (not required)
     needs: determine-changes
