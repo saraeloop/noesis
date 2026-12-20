@@ -9,10 +9,10 @@ import json
 from jsonschema import Draft202012Validator
 
 from noesis.cli import formatters
+from noesis.cli.evidence_validation import validate_evidence
 from noesis.cli.viewer_time import parse_iso
-from noesis.trace.schema import EVENTS_SCHEMA_VERSION, SUMMARY_SCHEMA_VERSION, events_schema_path
+from noesis.trace.schema import EVENTS_SCHEMA_VERSION, SUMMARY_SCHEMA_VERSION, events_schema_path, schema_path
 from noesis.trace.events import EVENTS_FILE
-from noesis.trace.summary import SUMMARY_FILE
 
 from .query import (
     duration_seconds,
@@ -748,33 +748,26 @@ def _validate_artifacts(
 ) -> List[str]:
     if not validate:
         return []
-    issues: List[str] = []
-    summary_path = ep_dir / SUMMARY_FILE
-    if not summary_path.exists():
-        issues.append("summary.json missing")
+    if not (ep_dir / EVENTS_FILE).is_file():
+        return ["events.jsonl missing"]
+    final_path = ep_dir / "final.json"
+    final = json.loads(final_path.read_text(encoding="utf-8")) if final_path.exists() else None
+    state = read_state(ep_dir)
+    issues = []
+    if (ep_dir / "state.json").exists() and not isinstance(state, dict):
+        issues.append("state.json invalid")
+    if final_path.exists() and not isinstance(final, dict):
+        issues.append("final.json invalid")
+    if (ep_dir / "manifest.json").exists() or final_path.exists():
+        if state is None:
+            issues.append("state.json missing")
+        if final is None:
+            issues.append("final.json missing")
+    if issues:
         return issues
-    events_path = ep_dir / EVENTS_FILE
-    if not events_path.exists():
-        issues.append("events.jsonl missing")
-        return issues
-
-    summary_version = summary.get("schema_version") or SUMMARY_SCHEMA_VERSION
-    if schema_override:
-        summary_version = schema_override
-    summary_label = f"summary/{summary_version}"
-    for field in ("schema_version", "episode_id", "started_at", "metrics"):
-        if field not in summary:
-            issues.append(_format_issue(summary_path.name, summary_label, f"$.{field}", "missing"))
-    metrics = summary.get("metrics")
-    if not isinstance(metrics, dict):
-        issues.append(_format_issue(summary_path.name, summary_label, "$.metrics", "expected object"))
-    else:
-        for key in ("plan_adherence", "veto_count", "tool_coverage", "success"):
-            if key not in metrics:
-                issues.append(_format_issue(summary_path.name, summary_label, f"$.metrics.{key}", "missing"))
-
-    issues.extend(_validate_events(events, events_path.name))
-    return issues
+    return _validate_payloads(
+        summary, events, validate=True, schema_override=schema_override, state=state, final=final,
+    )
 
 
 def _validate_payloads(
@@ -783,11 +776,19 @@ def _validate_payloads(
     *,
     validate: bool,
     schema_override: Optional[str],
+    state: dict[str, Any] | None = None,
+    final: dict[str, Any] | None = None,
 ) -> List[str]:
     if not validate:
         return []
-
-    issues: List[str] = []
+    issues = _validate_events(events, "events.jsonl")
+    if issues:
+        return issues
+    issues.extend(validate_evidence(summary, events, state=state, final=final))
+    if not summary and any(e.get("event_type") == "run.interrupt" for e in events):
+        return issues
+    if not summary:
+        issues.append("summary.json missing")
     summary_version = summary.get("schema_version") or SUMMARY_SCHEMA_VERSION
     if schema_override:
         summary_version = schema_override
@@ -805,7 +806,6 @@ def _validate_payloads(
             if key not in metrics:
                 issues.append(_format_issue("summary.json", summary_label, f"$.metrics.{key}", "missing"))
 
-    issues.extend(_validate_events(events, "events.jsonl"))
     return issues
 
 
@@ -826,7 +826,17 @@ def _validate_events(events: Iterable[Dict[str, Any]], file_label: str) -> List[
     issues: List[str] = []
     schema_label = f"events/{EVENTS_SCHEMA_VERSION}"
     validator = Draft202012Validator(_events_schema())
+    governance = Draft202012Validator(json.loads(Path(schema_path("governance")).read_text(encoding="utf-8")))
     for index, event in enumerate(events, start=1):
+        if event.get("phase") == "governance":
+            payload = event.get("payload")
+            for error in governance.iter_errors(payload):
+                pointer = "$.payload" + _jsonschema_pointer(error)[1:]
+                issues.append(_format_issue(file_label, "governance", pointer, error.message, line=index))
+            if isinstance(payload, dict):
+                for key in ("decision_id", "governance_id", "rule_id", "policy_id"):
+                    if not str(payload.get(key, "")).strip():
+                        issues.append(_format_issue(file_label, "governance", f"$.payload.{key}", "empty", line=index))
         for error in validator.iter_errors(event):
             pointer = _jsonschema_pointer(error)
             issues.append(_format_issue(file_label, schema_label, pointer, error.message, line=index))

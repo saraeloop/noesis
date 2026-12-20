@@ -116,3 +116,12 @@ def test_registered_version_command_matches_runtime(capsys) -> None:
     assert main(["version", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["noesis"] == report["core"] == __version__
+
+
+def test_manifest_read_errors_are_json(tmp_path: Path, capsys) -> None:
+    cmd = ["artifacts", "verify", str(tmp_path), "--strict", "--json"]
+    assert main(cmd) == 3
+    assert json.loads(capsys.readouterr().out)["issues"][0]["kind"] == "missing"
+    (tmp_path / "manifest.json").write_text("{")
+    assert main(cmd) == 2
+    assert json.loads(capsys.readouterr().out)["issues"][0]["kind"] == "invalid"

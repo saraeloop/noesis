@@ -502,29 +502,32 @@ def view(
     ctx = build_context(options, port_specs=port or [])
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
 
+    from noesis.trace.events import EventLogIntegrityError
+
     target = Path(episode_id).expanduser()
-    if target.exists():
-        ep_dir = target if target.is_dir() else target.parent
-        vm = build_episode_dashboard(ep_dir, validate=fail_on_invalid)
-    else:
-        ep_dir = load_episode_dir(episode_id, ctx.config_snapshot.runs_dir)
+    ep_dir = (target if target.is_dir() else target.parent) if target.exists() else load_episode_dir(
+        episode_id, ctx.config_snapshot.runs_dir,
+    )
+    try:
         if ep_dir.exists():
             vm = build_episode_dashboard(ep_dir, validate=fail_on_invalid)
         else:
-            try:
-                summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
-                events = list(ctx.ns.events.read(episode_id, context=ctx.runtime_context))
-            except Exception as exc:  # noqa: BLE001
-                renderer.echo(f"episode not found: {episode_id}")
-                if not quiet:
-                    renderer.echo(f"  {exc}")
-                raise typer.Exit(code=1)
+            summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
+            events = list(ctx.ns.events.read(episode_id, context=ctx.runtime_context))
             vm = build_episode_dashboard_from_payloads(
-                summary=summary,
-                events=events,
-                episode_id=episode_id,
-                validate=fail_on_invalid,
+                summary=summary, events=events, episode_id=episode_id, validate=fail_on_invalid,
             )
+    except (EventLogIntegrityError, OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        issue = f"Cannot read episode {episode_id}: {exc}"
+        if json_output:
+            envelope = _build_view_envelope(
+                episode_id=episode_id, episode_dir_path=ep_dir,
+                dashboard={"validation_issues": [issue]},
+            )
+            sys.stdout.write(json.dumps(envelope) + "\n")
+        elif not quiet:
+            typer.echo(issue, err=True)
+        raise typer.Exit(code=1) from exc
     if json_output:
         envelope = _build_view_envelope(
             episode_id=vm.header.episode_id if vm.header else episode_id,

@@ -124,3 +124,68 @@ def test_cli_view_compact_and_verbose(monkeypatch: pytest.MonkeyPatch, capsys, t
     assert code == 0
     assert "KPIs" in out
     assert "Timeline" in out
+
+
+@pytest.mark.parametrize("change", ["missing", "invalid", "identity", "contradiction", "candidate",
+                                    "empty", "malformed", "act_after_veto"])
+def test_strict_governance_negative_evidence(demo_run, tmp_path, capsys, change):
+    from shutil import copytree
+
+    demo_run = copytree(demo_run, tmp_path / "copy")
+    path = demo_run / "events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    governance = next(e for e in events if e["phase"] == "governance")
+    payload = governance["payload"]
+    if change == "missing":
+        del payload["decision"]
+    elif change == "invalid":
+        payload["decision"] = "maybe"
+    elif change == "identity":
+        payload["decision_id"] = " "
+    elif change == "contradiction":
+        payload["enforced"] = False
+    elif change == "candidate":
+        events = [e for e in events if e["phase"] != "action_candidate"]
+    elif change == "act_after_veto":
+        events.insert(events.index(governance) + 1, {
+            **governance, "id": "unexpected", "phase": "act", "payload": {"outcome": "ok", "synthetic": True},
+        })
+    data = "".join(json.dumps(e) + "\n" for e in events)
+    path.write_text({"empty": "", "malformed": "{\n"}.get(change, data))
+    assert cli_main(["view", str(demo_run), "--fail-on-invalid", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
+
+
+@pytest.mark.parametrize("file", ["state.json", "summary.json", "final.json", "events.jsonl"])
+def test_strict_consistency_on_sealed_failure(tmp_path, capsys, file):
+    import noesis as ns
+
+    def fail(task):
+        raise RuntimeError("error")
+
+    original = ns.get()
+    try:
+        ns.set(runs_dir=str(tmp_path), planner_mode="minimal", governance_mode="enforce")
+        episode = ns.solve("Check record", using=fail, intuition=False)
+        root = Path(ns.paths(episode)["dir"])
+    finally:
+        ns.set(**original)
+    cmd = ["view", str(root), "--fail-on-invalid", "--json"]
+    assert cli_main(cmd) == 0
+    assert not json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
+    path = root / file
+    if file == "events.jsonl":
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        next(e for e in events if e["phase"] == "terminate")["payload"]["status"] = "ok"
+        path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    else:
+        artifact = json.loads(path.read_text())
+        if file == "state.json":
+            artifact["outcomes"]["status"] = "ok"
+        elif file == "summary.json":
+            artifact.update(adapter_result="success", outcome="success_unverified")
+        else:
+            artifact.update(outcome="success", verification_status="unverified")
+        path.write_text(json.dumps(artifact))
+    assert cli_main(cmd) == 1
+    assert json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
