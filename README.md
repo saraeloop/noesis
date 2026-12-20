@@ -9,6 +9,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563eb)](https://www.python.org/downloads/)
 [![License Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-475569)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-main-475569)](https://docs.noesis.systems/)
+[![Ask DeepWiki](https://img.shields.io/badge/DeepWiki-Ask-475569)](https://deepwiki.com/saraeloop/noesis)
 
 [Quickstart](#quickstart) · [How it works](#how-it-works) · [Guides and examples](#guides-and-examples) · [Contributing](#contributing-and-support)
 
