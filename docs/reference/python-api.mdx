@@ -13,6 +13,20 @@ import noesis as ns
 This reference tracks `main`. For workspace verification, processes, or checkpoint and resume, follow [Run from source](/quickstart#run-from-source). The 1.0.0 release has a smaller API.
 </Note>
 
+## Module index
+
+Use the top-level functions below for most applications. These development modules also support integrations and inspection.
+
+| Purpose | Modules |
+| --- | --- |
+| Prepared commands and policy decisions | `noesis.approvals`, `noesis.governance` |
+| Configuration and session ownership | `noesis.context`, `noesis.session` |
+| Episode index, readers and artifacts | `noesis.episode`, `noesis.io`, `noesis.artifacts` |
+| Trace, events and summary access | `noesis.trace`, `noesis.events`, `noesis.summary` |
+| Learning, insight and workspace checks | `noesis.learn`, `noesis.insight`, `noesis.verification` |
+| Integration interfaces and replay | `noesis.ports`, `noesis.determinism`, `noesis.diagnostics` |
+| Runtime writers and helpers | `noesis.runtime.events`, `noesis.runtime.summary`, `noesis.runtime.learning`, `noesis.runtime.utils` |
+
 ## Core functions
 
 ### ns.run()

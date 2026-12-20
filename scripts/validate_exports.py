@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dry-run scaffold for validating documented exports against runtime modules."""
+"""Validate documented exports against runtime modules."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--docs-root",
-        default="docs/app/reference",
+        default="docs/reference",
         help="Path to the reference docs describing exports (default: %(default)s).",
     )
     parser.add_argument(
@@ -84,7 +84,7 @@ def load_documented_exports(root: Path) -> Set[str]:
         text = doc.read_text(encoding="utf-8")
         for match in pattern.findall(text):
             candidate = match.strip()
-            if "*" in candidate or " " in candidate:
+            if candidate == "noesis.toml":  # Configuration file.
                 continue
             if _is_supported_module(candidate):
                 documented.add(candidate)
@@ -200,7 +200,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         LOG.error("Strict mode active; export mismatches detected.")
         return 1
 
-    LOG.info("validate_exports completed (dry-run).")
+    LOG.info("Validated %d runtime module names.", len(runtime))
     return 0
 
 
