@@ -7,7 +7,9 @@ The development package `noesis-core==1.1.0.dev0` supports one local subprocess 
 
 ## Pause, review, resume
 
-Use a trusted host to authenticate and authorize reviewers. Keep the review channel, approval API, clock, runtime configuration and episode files under host control. Serialize operations on an episode across all threads, sessions and processes. **Concurrent resume is unsupported and can duplicate external effects.** The preparer's host identity is asserted by the application. The runtime does no reviewer identity lookup.
+The trusted host is responsible for reviewer authentication, authorization and approval storage integrity. Protect the review channel, approval API, clock, runtime configuration and episode files. The application asserts the preparer's identity. The runtime does no reviewer identity lookup.
+
+**Concurrent resume is unsupported and can duplicate external effects.** The trusted host must serialize decisions and resume operations for each episode across all threads, sessions and processes. A sealed episode rejects sequential retries. That protection does not provide crash-safe exactly-once execution.
 
 This local example uses a temporary target and a human at the terminal. The host supplies the proposal. The reviewed command receives the resolved target as its **last argument**. Arguments and file paths appear in plaintext in the review and evidence, so keep secrets out of them.
 
@@ -64,6 +66,7 @@ A plain governance veto creates no approvable command. The default enforced veto
 - A returned episode ID can mean the run remains paused. Inspect `ns.paths(episode)` and check for a terminal `final.json` and `manifest.json`.
 - The pending, approved, execution-start and result events share a review fingerprint. The approval and execution events identify the decision. A start records pre-dispatch intent. The runtime then checks the prepared object and file preflight again, rereads the decision and checks expiry immediately before adapter handoff. A late `tool.authz.denied` with `dispatched=false` means no handoff. Authority or files can still change between these checks and process creation. A completed process supplies arguments, working directory and exit code. Check the external system separately for the intended effect.
 - A nonzero exit, timeout or launch failure produces execution error evidence. A timeout can follow partial effects. Successful invocation alone leaves verification unverified. The declared target is authorization metadata, a preflight input and an argument.
-- A sealed episode rejects sequential retry. File checks and process creation are separate operations. There is no transaction, crash-safe exactly-once execution or sandbox. The subprocess can affect resources beyond its declared target. Scripts, libraries, other files and downstream calls are outside this preflight.
+- Authorization validation and external execution are separate operations. Subprocess confinement is outside the verified contract. The subprocess can affect resources beyond its declared target. Scripts, libraries, other files and downstream calls are outside this preflight.
+- Tamper-evident execution evidence is not yet implemented. File checks can detect differences against a trusted manifest. A writer who can replace the evidence and manifest can defeat that comparison.
 
 See [Python API](/reference/python-api#prepared-subprocess-approval) and the installed-package test in `tests/integration/test_public_approval.py`.
