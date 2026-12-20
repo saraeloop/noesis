@@ -45,7 +45,7 @@ Noēsis sits alongside the graphs, tools, and runtimes you already use. It doesn
     Point to concrete KPIs (plan adherence, veto count, tool coverage).
   </Card>
   <Card title="Ops & compliance" icon="shield-check">
-    Review immutable JSON traces showing what happened and why it was allowed.
+    Inspect JSON traces of observed actions and recorded policy decisions.
   </Card>
 </CardGroup>
 
@@ -96,7 +96,7 @@ The PyPI 1.0.0 release writes to `runs/<episode_id>/`. The development branch (`
     state.json         # current plan and episode state
     summary.json       # metrics and outcomes (on seal)
     final.json         # seal marker
-    manifest.json      # SHA-256 + size ledger for tamper evidence
+    manifest.json      # SHA-256 and size inventory for comparison
     learn.jsonl        # optional learning payloads
 ```
 

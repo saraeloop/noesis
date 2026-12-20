@@ -30,6 +30,6 @@ mintlify broken-links
 
 - The site configuration lives in `docs/docs.json`.
 - Content is MDX under `docs/`.
-- Schema JSONs are generated under `docs/schema/` from `internal_docs/schema/*.yaml` via `python scripts/gen_schema.py`.
+- Run `python scripts/gen_schema.py --check` from the repository root to validate the published JSON schemas and compare event and prompt copies with their sources.
 
 For CLI help: `mintlify --help` or see the [Mintlify docs](https://mintlify.com/docs).

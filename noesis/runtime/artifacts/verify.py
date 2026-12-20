@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 import time
+import json
 
 from .manifest import (
     ArtifactManifest,
@@ -51,7 +52,7 @@ class VerificationReport:
         return {
             "manifest_path": str(self.manifest_path),
             "files_checked": self.files_checked,
-            "issues": [issue.__dict__ for issue in self.issues],
+            "issues": [asdict(issue) for issue in self.issues],
             "files": [file.to_dict() for file in self.files],
             "status": self.status,
             "duration_ms": round(self.duration_ms, 3),
@@ -101,7 +102,17 @@ class ManifestVerifier:
         self._signature_verifier = signature_verifier
 
     def verify_path(self, manifest_path: Path) -> VerificationReport:
-        manifest = ArtifactManifest.from_json(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if self._strict:
+            if not isinstance(data, dict) or not data.get("episode_id") or not data.get("files"):
+                raise ValueError("strict verification requires an episode ID and a nonempty file inventory")
+            if not isinstance(data["files"], list) or any(
+                not isinstance(item, dict) or not item.get("name") or not item.get("sha256")
+                or type(item.get("size_bytes")) is not int or item["size_bytes"] < 0
+                for item in data["files"]
+            ):
+                raise ValueError("invalid manifest file entry")
+        manifest = ArtifactManifest.from_dict(data)
         base_dir = self._run_dir or manifest_path.parent
         return self.verify(manifest, base_dir=base_dir, manifest_path=manifest_path)
 

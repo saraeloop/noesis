@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable, cast
 from uuid import UUID, uuid4
 import json
+import re
 
 from noesis.context import RuntimeContext, get_config_snapshot
 from noesis.domain.artifacts.immutability import ArtifactWriteMode
@@ -82,11 +83,15 @@ class RunLifecycleService:
         )
         return str(event_id)
 
+    def reserve_checkpoint_id(self) -> str:
+        return f"chk_{self.id_factory().hex[:12]}"
+
     def checkpoint(
         self,
         run_id: str,
         *,
         caused_by: str | None = None,
+        reserved_id: str | None = None,
     ) -> RunCheckpoint:
         run_dir = self._resolve_run_dir(run_id)
         self._ensure_unsealed(run_dir=run_dir, run_id=run_id)
@@ -97,7 +102,11 @@ class RunLifecycleService:
         if not last_event_id:
             raise MissingCausalParentError("checkpoint requires a causal parent event id")
 
-        checkpoint_id = f"chk_{self.id_factory().hex[:12]}"
+        checkpoint_id = self.reserve_checkpoint_id() if reserved_id is None else reserved_id
+        if not re.fullmatch(r"chk_[0-9a-f]{12}", checkpoint_id):
+            raise CheckpointConsistencyError("invalid checkpoint reservation")
+        if (run_dir / CHECKPOINTS_DIR / checkpoint_id / CHECKPOINT_FILE).exists():
+            raise CheckpointConsistencyError("checkpoint already exists")
         checkpoint = RunCheckpoint(
             schema_version=CHECKPOINT_SCHEMA_VERSION,
             run_id=run_id,

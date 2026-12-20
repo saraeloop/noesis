@@ -221,6 +221,17 @@ class IntuitionRunResult:
     assessment: IntuitionAssessment | None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingCheckpoint:
+    checkpoint_id: str
+    interrupt_id: str
+
+
+@dataclass(slots=True)
+class _VetoPause(ActuationResult):
+    pending: PendingCheckpoint
+
+
 @dataclass(slots=True)
 class EpisodeResult:
     state: NoesisState
@@ -229,6 +240,7 @@ class EpisodeResult:
     adapter_result: AdapterResult
     verification_outcome: OutcomeStatus
     verification: dict[str, object | None]
+    pending_checkpoint: PendingCheckpoint | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +285,22 @@ class EpisodeInstrumentation:
     event_id_factory: EventIdFactoryPort | Callable[[], UUID] = uuid4
     rng: object | None = None
     hooks: Sequence[MetaPhaseHook] = field(default_factory=lambda: (NullMetaPhaseHook(),))
+
+
+def _normalize_actuation(result: ActuationResult) -> ActuationResult:
+    """Keep explicit failures consistent across act, state and termination."""
+    if result.status in _NONTERMINAL_ACTUATION_STATUSES or result.status == OUTCOME_STATUS_VETOED:
+        return result
+    if result.status == "ok" and result.success:
+        return result
+    return replace(result, status="error" if result.status == "ok" else result.status, success=False)
+
+
+def _adapter_result(result: ActuationResult, event: CognitiveEvent | None) -> AdapterResult:
+    # No invocation on governance veto, pause or pre-act failure.
+    if event is None:
+        return "skipped"
+    return "success" if result.success and result.status == "ok" else "error"
 
 
 class EpisodeRunner:
@@ -390,7 +418,7 @@ class EpisodeRunner:
                     request,
                     state,
                 )
-                adapter_result = "success"
+                adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
                 adapter_result = "error"
                 actuation = ActuationResult(
@@ -408,8 +436,6 @@ class EpisodeRunner:
                         workspace=workspace,
                         run_dir=context.run_dir,
                     )
-            if adapter_result == "success" and act_event is None:
-                adapter_result = "skipped"
         if act_event is None:
             state.set_outcome(
                 status=self._state_outcome_status(actuation.status),
@@ -448,6 +474,7 @@ class EpisodeRunner:
                 adapter_result=adapter_result,
                 verification_outcome=verification_outcome,
                 verification=verification.to_dict(),
+                pending_checkpoint=actuation.pending if isinstance(actuation, _VetoPause) else None,
             )
 
         reflect_event = self._run_reflect(actuation, plan_anchor)
@@ -530,7 +557,7 @@ class EpisodeRunner:
                     request,
                     state,
                 )
-                adapter_result = "success"
+                adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
                 adapter_result = "error"
                 actuation = ActuationResult(
@@ -548,8 +575,6 @@ class EpisodeRunner:
                         workspace=workspace,
                         run_dir=context.run_dir,
                     )
-            if adapter_result == "success" and act_event is None:
-                adapter_result = "skipped"
         if act_event is None:
             state.set_outcome(
                 status=self._state_outcome_status(actuation.status),
@@ -588,6 +613,7 @@ class EpisodeRunner:
                 adapter_result=adapter_result,
                 verification_outcome=verification_outcome,
                 verification=verification.to_dict(),
+                pending_checkpoint=actuation.pending if isinstance(actuation, _VetoPause) else None,
             )
 
         reflect_event = self._run_reflect(actuation, plan_anchor)
@@ -1129,6 +1155,7 @@ class EpisodeRunner:
             state=state,
             event_bus=self._deps.event_bus,
         )
+        actuation = _normalize_actuation(actuation)
         if actuation.status == "vetoed":
             if governance_wrapped_actuator and self._deps.governance_pause_on_veto and self._deps.run_lifecycle is not None:
                 _ = self._clock.stop(token)
@@ -1314,6 +1341,7 @@ class EpisodeRunner:
             event_bus=self._deps.event_bus,
         )
         actuation = await self._await_actuation(actuation_value)
+        actuation = _normalize_actuation(actuation)
         if actuation.status == "vetoed":
             if governance_wrapped_actuator and self._deps.governance_pause_on_veto and self._deps.run_lifecycle is not None:
                 _ = self._clock.stop(token)
@@ -1437,17 +1465,15 @@ class EpisodeRunner:
         interrupt_parent = str(caused_by) if caused_by is not None else None
         interrupt_id = service.interrupt(
             context.episode_id,
-            reason=governance_result.message or "Governance veto; awaiting approval",
+            reason=governance_result.message or "Governance veto",
             caused_by=interrupt_parent,
         )
-        checkpoint = service.checkpoint(
-            context.episode_id,
-            caused_by=interrupt_id,
-        )
-        checkpoint_id = checkpoint.checkpoint_id
-        base_message = governance_result.message or "Governance veto; awaiting approval"
+        # The ID belongs in state, but the checkpoint must hash that final state.
+        checkpoint_id = service.reserve_checkpoint_id()
+        base_message = governance_result.message or "Governance veto"
         summary = f"{base_message} (paused at checkpoint {checkpoint_id})"
-        return ActuationResult(
+        return _VetoPause(
+            pending=PendingCheckpoint(checkpoint_id, interrupt_id),
             status="interrupted",
             summary=summary,
             metrics={},

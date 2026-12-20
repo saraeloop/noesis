@@ -54,13 +54,16 @@ class ArtifactsCommand:
     def _run_verify(self, args: argparse.Namespace, ctx: CLIContext, renderer: OutputRenderer) -> int:
         try:
             manifest_path = self._resolve_manifest_path(args.target, ctx)
-        except FileNotFoundError as err:
-            if not args.quiet:
+            verifier = ManifestVerifier(run_dir=manifest_path.parent, strict=bool(args.strict))
+            report = verifier.verify_path(manifest_path)
+        except (OSError, ValueError, OverflowError, TypeError, KeyError, AttributeError) as err:
+            missing = isinstance(err, FileNotFoundError)
+            if args.json:
+                issue = {"kind": "missing" if missing else "invalid", "name": args.target, "detail": str(err)}
+                renderer.json({"status": "error", "issues": [issue]})
+            elif not args.quiet:
                 renderer.echo(f"error: {err}")
-            return EXIT_MISSING
-
-        verifier = ManifestVerifier(run_dir=manifest_path.parent, strict=bool(args.strict))
-        report = verifier.verify_path(manifest_path)
+            return EXIT_MISSING if missing else EXIT_VERIFY_ERROR
 
         if args.json:
             renderer.json(report.to_dict())

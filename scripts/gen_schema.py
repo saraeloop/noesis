@@ -164,7 +164,34 @@ Schema definitions originate from `internal_docs/schema/*.yaml` and are generate
     return header + "\n".join(rows) + "\n"
 
 
+def _check_published_schemas() -> None:
+    """Validate the Mintlify layout without regenerating the retired schema index."""
+    from jsonschema import Draft202012Validator
+
+    published = sorted(SCHEMA_OUT_DIR.glob("*/*.json"))
+    runtime = BASE_DIR / "noesis" / "trace" / "schemas"
+    events = sorted((runtime / "events").glob("*.json"))
+    if not published or not events:
+        raise ValueError("Missing published or runtime schemas")
+    for path in [*published, *runtime.rglob("*.json")]:
+        Draft202012Validator.check_schema(json.loads(path.read_text(encoding="utf-8")))
+    for path in events:
+        mirror = SCHEMA_OUT_DIR / "event" / path.name
+        if json.loads(mirror.read_text(encoding="utf-8")) != json.loads(path.read_text(encoding="utf-8")):
+            raise ValueError(f"Event schema differs from {mirror}")
+    prompt = _load_yaml(BASE_DIR / "internals" / "schema" / "prompt.v1.yaml")
+    mirror = SCHEMA_OUT_DIR / "prompt" / f"{prompt['$schema_version']}.json"
+    if json.loads(mirror.read_text(encoding="utf-8")) != prompt:
+        raise ValueError(f"Prompt schema differs from {mirror}")
+    print(f"Validated {len(published)} published schemas, runtime schemas and event/prompt mirrors", file=sys.stderr)
+
+
 def generate_docs(check_only: bool = False) -> int:
+    if not SCHEMA_SRC_DIR.is_dir():
+        if not check_only:
+            raise ValueError("Legacy generator inputs absent. Use --check for the published JSON layout.")
+        _check_published_schemas()
+        return 0
     changed = False
     records: List[OutputRecord] = []
     manifest: Dict[str, str] = {}

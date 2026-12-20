@@ -70,6 +70,7 @@ from .usecases.episode_runner import (
     EpisodeDependencies,
     EpisodeInstrumentation,
     EpisodeRequest,
+    EpisodeResult,
     ResumeAnchor,
     EpisodeRunner,
 )
@@ -78,7 +79,14 @@ from .usecases.governed_actuation import (
     GovernedActionActuator,
     build_governed_actuation_bindings,
 )
+from .usecases.tool_invocation.execute_prepared_tool_invocation import require_bound_approval
+from .usecases.tool_invocation.review import FILE_COMMAND, ReviewGuard, checkpoint_review, governance_tags
+from .usecases.tool_invocation.models import ToolInvocationInput
+from .infrastructure.tool_invocation.file_command import FileCommandNormalizer, FileCommandPreflight
 from .usecases.tool_invocation.runtime_bridge import (
+    AllowAllAuthorizer,
+    PassthroughAuthenticator,
+    build_tool_invocation_actuation_bindings,
     ToolContractContinuationActuator,
     ToolRuntimeBridgePorts,
     build_resumed_tool_invocation_actuation_bindings,
@@ -89,13 +97,19 @@ from .infrastructure.tool_invocation.repositories import (
     FilePreparedInvocationRepository,
 )
 from .infrastructure.tool_invocation.adapters import SubprocessToolInvocationAdapter
-from .domain.tool_contract import PreparedToolInvocation, ToolProtocol, UnsupportedToolProtocolError
+from .domain.tool_contract import (
+    ApprovalDecisionBindingError,
+    ApprovalDecisionRequiredError,
+    PreparedToolInvocation,
+    ToolProtocol,
+    UnsupportedToolProtocolError,
+)
 from .verification import VerifyInput, normalize_verify
 from .usecases.snapshot_artifacts import SnapshotArtifactWriter
 from .usecases.memory_sync import persist_episode_memory
 from .usecases.finalization import FinalizationWriter, map_outcome_to_final_contract
 from .usecases.process_registry import ProcessRegistryService, STALE_TTL_SECONDS
-from .usecases.run_lifecycle import create_run_lifecycle_service
+from .usecases.run_lifecycle import RunLifecycleService, create_run_lifecycle_service
 from .domain.artifacts.finalization import FinalizationRecord, FINAL_FILE_NAME
 from .domain.run_lifecycle import ResumeAdapterMismatchError, ResumeAdapterRequiredError
 from .context import RuntimeContext, get_context
@@ -208,6 +222,22 @@ def _latest_event_id(run_dir: Path) -> str | None:
         return None
     event_id = events[-1].get("id")
     return event_id if isinstance(event_id, str) and event_id.strip() else None
+
+
+def _persist_pause(
+    setup: _EpisodeRuntime, result: EpisodeResult, lifecycle: RunLifecycleService | None,
+) -> None:
+    ensure_learn_file(setup.ctx.run_dir)
+    result.state.set_links(**derive_state_links(terminal=False))
+    setup.state_repo.persist(result.state)
+    pending = result.pending_checkpoint
+    if pending is not None:
+        if lifecycle is None:
+            raise RuntimeError("missing lifecycle service for reserved checkpoint")
+        lifecycle.checkpoint(
+            setup.ctx.episode_id, caused_by=pending.interrupt_id, reserved_id=pending.checkpoint_id,
+        )
+        lifecycle.load_checkpoint_for_resume(setup.ctx.episode_id, checkpoint_id=pending.checkpoint_id)
 
 
 def _emit_state_projection(
@@ -422,7 +452,14 @@ def resume_run(
             "resume_run adapter mismatch: "
             f"checkpoint expects {expected_using_label!r}, got {resolved_using_label!r}"
         )
-    actuation_bindings = _resume_tool_invocation_bindings(setup)
+    try:
+        actuation_bindings = _resume_tool_invocation_bindings(setup, checkpoint.event_offset)
+        if actuation_bindings is not None and using is not None:
+            raise ResumeAdapterMismatchError("prepared tool continuation cannot use a graph")
+    except (ApprovalDecisionRequiredError, ApprovalDecisionBindingError):
+        # Remain paused at the original checkpoint. Entering the runner would
+        # append run.resume and replace the state bound to that checkpoint.
+        return episode_id
     resume_event_id = service.resume(
         episode_id,
         checkpoint_id=checkpoint_id,
@@ -435,7 +472,6 @@ def resume_run(
         resume_event_id=resume_event_id,
         event_offset=checkpoint.event_offset,
     )
-    actuation_bindings = _resume_tool_invocation_bindings(setup)
     return _run_episode(
         setup=setup,
         task=setup.episode_ctx.task,
@@ -447,19 +483,65 @@ def resume_run(
     )
 
 
-def _resume_tool_invocation_bindings(setup: _EpisodeRuntime) -> EpisodeActuationBindings | None:
+def prepare_file_command(
+    task: str, *, request_factory: Callable[[str], ToolInvocationInput], context: RuntimeContext,
+) -> str:
+    """Enter the canonical runner with one approval-gated subprocess proposal."""
+    setup = _bootstrap_episode(
+        task=task, seed=0, tags=None, raw_using_label="core.minimal",
+        adapter_label="adapter:core.minimal", context=context, workspace=None,
+        verify=(), intuition=False, determinism=None,
+    )
+    run_dir = setup.ctx.run_dir
+    bindings = build_tool_invocation_actuation_bindings(
+        request_factory=request_factory,
+        run_dir=run_dir,
+        ports=ToolRuntimeBridgePorts(
+            prepared_repository=FilePreparedInvocationRepository(run_dir=run_dir),
+            approval_repository=FileApprovalDecisionRepository(run_dir=run_dir),
+            idempotency_store=FileIdempotencyStore(run_dir=run_dir),
+            dispatch=SubprocessToolInvocationAdapter(),
+            normalizer=FileCommandNormalizer(),
+            authenticator=PassthroughAuthenticator(),
+            authorizer=AllowAllAuthorizer(),
+            preflight=FileCommandPreflight(),
+        ),
+        run_lifecycle=create_run_lifecycle_service(context=context, workspace=None),
+        now_fn=setup.now_fn,
+        id_factory=setup.event_id_factory or uuid4,
+    )
+    return _run_episode(
+        setup=setup, task=task, seed=0, tags=None, using=None, actuation_bindings=bindings,
+    )
+
+
+def _resume_tool_invocation_bindings(
+    setup: _EpisodeRuntime, event_offset: int,
+) -> EpisodeActuationBindings | None:
     prepared_repository = FilePreparedInvocationRepository(run_dir=setup.ctx.run_dir)
     pending = prepared_repository.load_pending_for_run(run_id=setup.ctx.episode_id)
+    fingerprint = checkpoint_review(read_events(setup.ctx.run_dir)[:event_offset])
     if pending is None:
+        if fingerprint:
+            raise ApprovalDecisionBindingError("missing checkpointed file command")
         return None
     dispatch = _dispatch_for_prepared_invocation(pending)
+    if pending.tool == FILE_COMMAND and not fingerprint:
+        raise ApprovalDecisionBindingError("missing review evidence")
+    guard = (
+        ReviewGuard(fingerprint, FileCommandPreflight(), governance_tags(setup.cfg))
+        if fingerprint else None
+    )
+    approval_repository = FileApprovalDecisionRepository(run_dir=setup.ctx.run_dir)
+    require_bound_approval(pending, approval_repository, guard)
     return build_resumed_tool_invocation_actuation_bindings(
         run_dir=setup.ctx.run_dir,
         ports=ToolRuntimeBridgePorts(
             prepared_repository=prepared_repository,
-            approval_repository=FileApprovalDecisionRepository(run_dir=setup.ctx.run_dir),
+            approval_repository=approval_repository,
             idempotency_store=FileIdempotencyStore(run_dir=setup.ctx.run_dir),
             dispatch=dispatch,
+            review_guard=guard,
         ),
         now_fn=setup.now_fn,
         id_factory=setup.event_id_factory or uuid4,
@@ -1132,12 +1214,8 @@ def _run_episode(
             "message": message_value,
         }
         if status_value in _NONTERMINAL_RUN_STATUSES:
-            state = result.state
-            ensure_learn_file(setup.ctx.run_dir)
-            links = derive_state_links(terminal=False)
-            state.set_links(**links)
-            setup.state_repo.persist(state)
-            if actuation_bindings is not None:
+            _persist_pause(setup, result, lifecycle_service)
+            if result.pending_checkpoint is None and actuation_bindings is not None:
                 actuator = actuation_bindings.actuator
                 if isinstance(actuator, ToolContractContinuationActuator) and actuator.pause_required:
                     lifecycle = create_run_lifecycle_service(
@@ -1321,17 +1399,14 @@ async def _run_episode_async(
             "message": message_value,
         }
         if status_value in _NONTERMINAL_RUN_STATUSES:
-            state = result.state
-            ensure_learn_file(setup.ctx.run_dir)
-            links = _emit_state_projection(
+            _persist_pause(setup, result, lifecycle_service)
+            _emit_state_projection(
                 setup=setup,
                 status=status_value,
                 summary=result.outcome.summary,
                 metrics=result.outcome.metrics,
                 terminal=False,
             )
-            state.set_links(**links)
-            setup.state_repo.persist(state)
             return setup.ctx.episode_id
 
         existing_events = read_events(setup.ctx.run_dir)

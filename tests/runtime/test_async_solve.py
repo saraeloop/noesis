@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import noesis as ns
@@ -105,6 +106,9 @@ def test_solve_async_records_adapter_error(tmp_path: Path) -> None:
     episode_id = asyncio.run(run())
     summary = ns.summary.read(episode_id)
     assert summary["metrics"]["success"] == 0
+    assert summary["adapter_result"] == summary["outcome"] == "error"
+    final = Path(ns.paths(episode_id)["dir"]) / "final.json"
+    assert json.loads(final.read_text())["outcome"] == "error"
 
     events = list(ns.events.read(episode_id))
     reflect_event = next(e for e in events if e["phase"] == "reflect")

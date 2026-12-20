@@ -31,7 +31,7 @@ from .verification import (
 )
 
 # Package metadata
-__version__ = "v1.0.0"
+__version__ = "v1.1.0.dev0"
 __schema_version__ = SUMMARY_SCHEMA_VERSION
 
 # Submodule aliases (public)

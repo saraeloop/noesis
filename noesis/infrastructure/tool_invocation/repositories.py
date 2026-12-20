@@ -88,6 +88,14 @@ class FileApprovalDecisionRepository:
         payload = _read_json(self._run_dir / _APPROVALS_DIR / f"{draft_id}.json")
         if payload is None or str(payload.get("run_id")) != run_id:
             return None
+        if payload.get("status") not in (ApprovalDecisionStatus.APPROVED.value, ApprovalDecisionStatus.REJECTED.value):
+            return None
+        for key in ("decision_id", "approver_id"):
+            value = payload.get(key)
+            if key == "approver_id" and value is None:  # Optional on internal decisions.
+                continue
+            if not isinstance(value, str) or not value.strip():
+                return None
         return _approval_from_dict(payload)
 
 
@@ -153,7 +161,7 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -230,13 +238,14 @@ def _approval_from_dict(payload: Mapping[str, Any]) -> ToolApprovalDecision:
         request_id=str(payload.get("request_id", "")),
         candidate_id=_string_or_none(payload.get("candidate_id")),
         draft_id=_string_or_none(payload.get("draft_id")),
-        status=ApprovalDecisionStatus(str(payload.get("status", ApprovalDecisionStatus.APPROVED.value))),
+        status=ApprovalDecisionStatus(payload["status"]),
         schema_version=str(payload.get("schema_version", "tool_contract/1.0.0")),
         reason_code=_string_or_none(payload.get("reason_code")),
         reviewed_fingerprint=_string_or_none(payload.get("reviewed_fingerprint")),
         impact_hash=_string_or_none(payload.get("impact_hash")),
         approver_id=_string_or_none(payload.get("approver_id")),
         approval_token_ref=_string_or_none(payload.get("approval_token_ref")),
+        expires_at=_string_or_none(payload.get("expires_at")),
     )
 
 

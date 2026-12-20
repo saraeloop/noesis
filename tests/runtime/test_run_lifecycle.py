@@ -576,3 +576,67 @@ def test_enforce_non_veto_emits_single_governance_and_seals(tmp_path: Path) -> N
         assert final_path.exists()
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert any(item.get("name") == "final.json" for item in manifest.get("files", []))
+
+
+def _assert_pause_digest(root: Path, checkpoint_id: str) -> None:
+    from hashlib import sha256
+
+    cp = json.loads((root / "checkpoints" / checkpoint_id / "checkpoint.json").read_text())
+    state = json.loads((root / "state.json").read_text())
+    assert state["plan"]["steps"]
+    assert state["links"]["learn"] == "learn.jsonl"
+    assert (root / "learn.jsonl").exists()
+    assert checkpoint_id in state["outcomes"]["summary"]
+    assert cp["state_hash"] == "sha256:" + sha256((root / "state.json").read_bytes()).hexdigest()
+    files = []
+    for name in ("events.jsonl", "prompts.jsonl", "state.json", "summary.json", "learn.jsonl"):
+        if not (root / name).is_file():
+            continue
+        data = (root / name).read_bytes()
+        if name == "events.jsonl":
+            data = b"".join(data.splitlines(keepends=True)[:cp["event_offset"]])
+            assert json.loads(data.splitlines()[-1])["id"] == cp["last_event_id"]
+        files.append({"name": name, "size_bytes": len(data), "sha256": "sha256:" + sha256(data).hexdigest()})
+    manifest = {"schema_version": "checkpoint_artifact_digest/1.0.0", "files": files}
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    assert cp["artifact_manifest_hash"] == "sha256:" + sha256(encoded).hexdigest()
+
+
+def test_plain_veto_rechecks_governance_on_resume(tmp_path: Path) -> None:
+    from noesis import approvals
+
+    with _preserve_config():
+        ns.set(runs_dir=str(tmp_path), planner_mode="minimal", governance_mode="enforce",
+               governance_pause_on_veto=True)
+        episode = ns.run("Danger", intuition=False)
+        root = Path(ns.paths(episode)["dir"])
+        for count in (1, 2):
+            events = read_events(root)
+            assert len([e for e in events if e["phase"] == "governance"]) == count
+            assert not any(e["phase"] in ("act", "terminate") for e in events)
+            checkpoints = [e["payload"]["checkpoint_id"] for e in events if e.get("event_type") == "run.checkpoint"]
+            assert len(set(checkpoints)) == count
+            _assert_pause_digest(root, checkpoints[-1])
+            with pytest.raises(approvals.ApprovalDecisionBindingError):
+                approvals.pending_review(episode)
+            if count == 1:
+                ns.resume_run(episode, checkpoint_id=checkpoints[-1])
+        ns.set(governance_pause_on_veto=False)
+        ns.resume_run(episode, checkpoint_id=checkpoints[-1])
+        assert json.loads((root / "final.json").read_text())["outcome"] == "vetoed"
+        assert not any(e["phase"] == "act" for e in read_events(root))
+
+
+def test_async_veto_persists_links_before_checkpoint(tmp_path: Path) -> None:
+    import asyncio
+
+    async def graph(task):
+        pytest.fail("veto must precede invocation")
+
+    with _preserve_config():
+        ns.set(runs_dir=str(tmp_path), planner_mode="minimal", governance_mode="enforce",
+               governance_pause_on_veto=True)
+        episode = asyncio.run(ns.solve_async("Danger", using=graph, intuition=False))
+        root = Path(ns.paths(episode)["dir"])
+        (cp,) = root.glob("checkpoints/*/checkpoint.json")
+        _assert_pause_digest(root, cp.parent.name)

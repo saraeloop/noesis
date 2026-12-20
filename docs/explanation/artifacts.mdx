@@ -371,7 +371,9 @@ authorizes a specific draft.
 
 ## manifest.json
 
-The manifest provides integrity verification for all artifacts with SHA-256 hashes and optional signatures.
+Use `noesis view EPISODE --fail-on-invalid` to check event structure, governance decisions and consistency between terminal evidence and local projections. Use `noesis artifacts verify EPISODE --strict` to check listed file sizes and digests and report unexpected files. Neither check authenticates the writer or proves external effects.
+
+A typed actuator failure takes precedence over a normal return. A failed invocation produces `adapter_result=error`, summary outcome `error` and a final error with verification `not_applicable`. An ordinary adapter return without explicit failure records invocation success. Without independent verification the summary reports `success_unverified` and the final marker pairs `success` with `unverified`. A failed goal check after successful execution yields `goal_not_achieved` and a verified `failed` marker. A terminal policy veto skips execution and seals as `vetoed`.
 
 ### Schema
 
@@ -403,7 +405,7 @@ The manifest provides integrity verification for all artifacts with SHA-256 hash
 
 ### Artifact immutability guarantees
 
-All artifacts are written atomically using this pattern:
+Individual JSON replacements use this pattern. Appended event records and the episode as a whole have separate write boundaries.
 1. Write to temporary file
 2. Call `fsync()` to ensure durability
 3. Atomic rename to final path
@@ -607,7 +609,7 @@ store.vacuum()
 </Warning>
 
 <Info>
-**Use manifests for compliance.** The SHA-256 checksums in manifest.json provide tamper evidence for audits.
+**Protect the manifest independently.** Runtime write guards restrict further application writes to sealed episodes. A writer who can replace both evidence and its local manifest can defeat a file comparison.
 </Info>
 
 ## Next steps

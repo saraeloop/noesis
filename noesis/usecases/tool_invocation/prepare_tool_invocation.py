@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from noesis.domain.tool_contract import EffectKind, PreparedInvocationStatus, PreparedToolInvocation, build_payload_evidence
+from noesis.domain.tool_contract import (
+    EffectKind,
+    PreparedInvocationStatus,
+    PreparedToolInvocation,
+    build_payload_evidence,
+    fingerprint_payload,
+)
 from noesis.domain.tool_contract.event_names import (
     ACTION_CANDIDATE_EMITTED,
     TOOL_APPROVAL_PENDING,
@@ -17,6 +23,7 @@ from noesis.domain.tool_contract.event_names import (
 )
 from noesis.domain.tool_contract.reason_codes import GOVERNANCE_APPROVAL_REQUIRED
 
+from .review import FILE_COMMAND, review_payload
 from .models import ToolInvocationInput
 from .ports import (
     PreparedInvocationRepositoryPort,
@@ -131,6 +138,9 @@ def prepare_tool_invocation(
         )
 
     if governance.requires_approval:
+        review_binding = {}
+        if prepared.tool == FILE_COMMAND:
+            review_binding["review_fingerprint"] = fingerprint_payload(review_payload(prepared))
         event_recorder.record(
             run_id=request.run_id,
             request_id=request.request_id,
@@ -139,6 +149,7 @@ def prepare_tool_invocation(
                 "draft_id": draft_id,
                 "candidate_id": candidate_id,
                 "reason_code": GOVERNANCE_APPROVAL_REQUIRED,
+                **review_binding,
             },
         )
 
