@@ -175,6 +175,41 @@ class PublicApproval(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertFalse(self.journal.exists())
 
+    def test_failed_process_is_sealed_as_error(self):
+        unavailable = self.target.with_name("nonexecutable")
+        unavailable.write_text("cannot launch")
+        for code, timeout, exit_code in [
+            (None, 30_000, None),
+            ("raise SystemExit(6)", 30_000, 6),
+            ("import time; time.sleep(5)", 1, None),
+        ]:
+            with self.subTest(code=code):
+                episode = approvals.prepare_subprocess(
+                    "Append record", argv=[str(unavailable)] if code is None else [sys.executable, "-I", "-c", code],
+                    target=self.target, timeout_ms=timeout,
+                )
+                review = approvals.pending_review(episode)
+                approvals.record_decision(
+                    episode, review=review, approved=True, approver_id="reviewer",
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+                )
+                ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])
+                root = Path(ns.paths(episode)["dir"])
+                events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+                (failed,) = [e for e in events if e["payload"].get("event_name") == "tool.execution.failed"]
+                self.assertEqual(failed["payload"].get("exit_code"), exit_code)
+                phases = {e["phase"]: e["payload"] for e in events}
+                self.assertEqual(phases["act"]["outcome"], "error")
+                self.assertEqual(phases["terminate"]["status"], "error")
+                state = json.loads((root / "state.json").read_text())
+                self.assertEqual(state["outcomes"]["status"], "error")
+                summary = json.loads((root / "summary.json").read_text())
+                self.assertEqual((summary["adapter_result"], summary["outcome"]), ("error", "error"))
+                final = json.loads((root / "final.json").read_text())
+                self.assertEqual((final["outcome"], final["verification_status"]), ("error", "not_applicable"))
+                with self.assertRaises(approvals.RunSealedError):
+                    ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])
+
     def test_same_draft_grant_survives_checkpoint_and_restored_preflight(self):
         self.approve()
         checkpoint = ns.checkpoint(self.episode)["checkpoint_id"]

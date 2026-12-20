@@ -275,6 +275,22 @@ class EpisodeInstrumentation:
     hooks: Sequence[MetaPhaseHook] = field(default_factory=lambda: (NullMetaPhaseHook(),))
 
 
+def _normalize_actuation(result: ActuationResult) -> ActuationResult:
+    """Keep explicit failures consistent across act, state and termination."""
+    if result.status in _NONTERMINAL_ACTUATION_STATUSES or result.status == OUTCOME_STATUS_VETOED:
+        return result
+    if result.status == "ok" and result.success:
+        return result
+    return replace(result, status="error" if result.status == "ok" else result.status, success=False)
+
+
+def _adapter_result(result: ActuationResult, event: CognitiveEvent | None) -> AdapterResult:
+    # No invocation on governance veto, pause or pre-act failure.
+    if event is None:
+        return "skipped"
+    return "success" if result.success and result.status == "ok" else "error"
+
+
 class EpisodeRunner:
     """Application service orchestrating an episode via dependency injection."""
 
@@ -390,7 +406,7 @@ class EpisodeRunner:
                     request,
                     state,
                 )
-                adapter_result = "success"
+                adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
                 adapter_result = "error"
                 actuation = ActuationResult(
@@ -408,8 +424,6 @@ class EpisodeRunner:
                         workspace=workspace,
                         run_dir=context.run_dir,
                     )
-            if adapter_result == "success" and act_event is None:
-                adapter_result = "skipped"
         if act_event is None:
             state.set_outcome(
                 status=self._state_outcome_status(actuation.status),
@@ -530,7 +544,7 @@ class EpisodeRunner:
                     request,
                     state,
                 )
-                adapter_result = "success"
+                adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
                 adapter_result = "error"
                 actuation = ActuationResult(
@@ -548,8 +562,6 @@ class EpisodeRunner:
                         workspace=workspace,
                         run_dir=context.run_dir,
                     )
-            if adapter_result == "success" and act_event is None:
-                adapter_result = "skipped"
         if act_event is None:
             state.set_outcome(
                 status=self._state_outcome_status(actuation.status),
@@ -1129,6 +1141,7 @@ class EpisodeRunner:
             state=state,
             event_bus=self._deps.event_bus,
         )
+        actuation = _normalize_actuation(actuation)
         if actuation.status == "vetoed":
             if governance_wrapped_actuator and self._deps.governance_pause_on_veto and self._deps.run_lifecycle is not None:
                 _ = self._clock.stop(token)
@@ -1314,6 +1327,7 @@ class EpisodeRunner:
             event_bus=self._deps.event_bus,
         )
         actuation = await self._await_actuation(actuation_value)
+        actuation = _normalize_actuation(actuation)
         if actuation.status == "vetoed":
             if governance_wrapped_actuator and self._deps.governance_pause_on_veto and self._deps.run_lifecycle is not None:
                 _ = self._clock.stop(token)
