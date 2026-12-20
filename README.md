@@ -36,6 +36,8 @@ Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in polic
 import noesis as ns
 
 ns.set(planner_mode="meta")
+if "governance_mode" in ns.get():  # Development builds configure governance separately.
+    ns.set(governance_mode="enforce", governance_pause_on_veto=False)
 episode_id = ns.run("Review a synthetic incident report marked DANGER", intuition=False)
 print(episode_id)
 ```
@@ -46,10 +48,10 @@ Run it once, then inspect and verify the same episode.
 episode=$(uv run python demo.py)
 echo "$episode"
 uv run noesis view "$episode" --fail-on-invalid
-uv run noesis artifacts verify "runs/$episode" --strict
+uv run noesis artifacts verify "$episode" --strict
 ```
 
-**Expect a veto and a successful integrity check.** The timeline includes these rows, with timing columns omitted.
+**Expect a veto and a successful integrity check.** The published 1.0.0 timeline includes these rows, with timing columns omitted.
 
 ```text
 governance governance.rules     veto · rules.veto.danger · Task flagged as dangerous
@@ -58,7 +60,9 @@ act        adapter:core.minimal blocked · adapter:core.minimal · rules.veto.da
 terminate  system               Task flagged as dangerous
 ```
 
-The trace contains **one `act` event and zero executed actions**. The event records a blocked attempt. The verifier reports `ok` because the files match their manifest, even though the task was vetoed.
+The 1.0.0 trace contains **one `act` event and zero executed actions**. The event records a blocked attempt. The verifier reports `ok` because the files match their manifest, even though the task was vetoed.
+
+In the **1.1.0.dev0 development build**, an enforced veto ends the episode before any `act` event. Look for a governance decision with `enforced=true`, a vetoed termination and a vetoed `final.json`. Strict viewing checks event structure and execution consistency. Manifest verification compares stored files to a local inventory. The host must protect that inventory.
 
 > In 1.0.0, the viewer labels the intuition setting as `planner_mode`. The header shows `off` because the example disables intuition. The Governance section shows which rule ran.
 
@@ -66,7 +70,7 @@ The trace contains **one `act` event and zero executed actions**. The event reco
 
 Noēsis groups the evidence for one run into an **episode**. `ns.run()` uses the built-in workflow. To run your own graph, pass it to `ns.solve()` through `using=`.
 
-In **meta** mode, the runtime checks the plan before execution. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
+The 1.0.0 demo uses **meta** mode. In development builds, set `governance_mode="enforce"` to block vetoed actions. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
 
 ```mermaid
 flowchart TD
@@ -79,7 +83,7 @@ flowchart TD
 
 The dotted arrows mark features on the development branch (`main`). The 1.0.0 veto example writes the four core files plus `learn.jsonl` under `runs/$episode/`.
 
-| Question | Evidence |
+| Question | Evidence in 1.0.0 |
 | --- | --- |
 | Which rule intervened? | In `events.jsonl`, follow `caused_by` from the blocked action through the direction event to `rules.veto.danger`. |
 | What was executed? | In `state.json`, `outcomes.actions` is empty and `outcomes.status` is `vetoed`. |
@@ -107,20 +111,25 @@ import noesis as ns
 episode = sys.argv[1]
 events = list(ns.events.read(episode))
 by_id = {event["id"]: event for event in events if event.get("id")}
-(act,) = [event for event in events if event["phase"] == "act"]
-direction = by_id[act["caused_by"]]
-decision = by_id[direction["caused_by"]]
-
-assert decision["phase"] == "governance"
+(decision,) = [event for event in events if event["phase"] == "governance"]
 assert decision["payload"]["rule_id"] == "rules.veto.danger"
 assert decision["payload"]["decision"] == "veto"
-assert direction["phase"] == "direction"
-assert act["payload"]["outcome"] == "blocked"
+acts = [event for event in events if event["phase"] == "act"]
+if "governance_mode" in ns.get():
+    assert decision["payload"]["enforced"] and not acts
+    root = Path(ns.paths(episode)["dir"])
+else:
+    (act,) = acts
+    direction = by_id[act["caused_by"]]
+    assert direction["phase"] == "direction"
+    assert by_id[direction["caused_by"]] == decision
+    assert act["payload"]["outcome"] == "blocked"
+    root = Path("runs") / episode
 
-state = json.loads((Path("runs") / episode / "state.json").read_text())
+state = json.loads((root / "state.json").read_text())
 assert state["outcomes"]["status"] == "vetoed"
 assert state["outcomes"]["actions"] == []
-print("Verified the veto and its link to the blocked action.")
+print("Verified the veto and empty action history.")
 PY
 ```
 

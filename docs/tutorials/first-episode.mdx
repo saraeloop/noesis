@@ -66,7 +66,7 @@ You'll find:
 | `summary.json` | Episode outcome, metrics, and cross-links |
 | `state.json` | Current plan and cognitive state |
 | `events.jsonl` | Timeline of all phases with causal IDs |
-| `manifest.json` | SHA-256 checksums for tamper evidence |
+| `manifest.json` | SHA-256 checksums for comparison against a trusted manifest |
 
 ### Reading the summary
 
@@ -177,7 +177,7 @@ Every episode emits these phases into the trace (faculties can exist even when t
     Audits the plan and can veto before action execution.
   </Step>
   <Step title="Act">
-    Logs every tool or adapter invocation with inputs and outcomes.
+    Logs observed actions. Delegated tools can run outside this trace.
   </Step>
   <Step title="Reflect">
     Evaluates what happened against expectations with success flags and reasons.

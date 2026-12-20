@@ -58,7 +58,7 @@ Episode identifier for the run that owns this trace record.
 </ResponseField>
 
 <ResponseField name="phase" type="string" required>
-Event phase. Canonical values: `start`, `observe`, `interpret`, `plan`, `direction`, `governance`, `action_candidate`, `act`, `reflect`, `learn`, `runtime`, `terminate`, `insight`, `memory`, `intuition`, `reason`, `error`. Extensions may emit additional phases.
+Event phase. Canonical values: `start`, `observe`, `interpret`, `plan`, `direction`, `governance`, `action_candidate`, `tool`, `act`, `reflect`, `learn`, `runtime`, `terminate`, `insight`, `memory`, `intuition`, `reason`, `error`. Extensions may emit additional phases.
 </ResponseField>
 
 <ResponseField name="event_type" type="string">
@@ -885,7 +885,7 @@ Total episode duration in milliseconds.
 
 ## Phase order (partial)
 
-Current phases: `start`, `observe`, `interpret`, `plan`, `direction`, `governance`, `action_candidate`, `act`, `reflect`, `learn`, `runtime`, `terminate`, `insight`, `memory`, `intuition`, `reason`, `error`.
+Current phases: `start`, `observe`, `interpret`, `plan`, `direction`, `governance`, `action_candidate`, `tool`, `act`, `reflect`, `learn`, `runtime`, `terminate`, `insight`, `memory`, `intuition`, `reason`, `error`.
 
 - Required: `start` kicks off every episode; `terminate` marks completion.
 - Typical loop: `observe` → `interpret` → `plan` → optional `direction` and governed candidate checks → `act` → `reflect` → (`learn` optionally).

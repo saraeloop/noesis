@@ -7,7 +7,7 @@ The development package `noesis-core==1.1.0.dev0` supports one local subprocess 
 
 ## Pause, review, resume
 
-Use a trusted host to authenticate and authorize reviewers. Keep the review channel, approval API, clock, runtime configuration and episode files under host control. Serialize operations on an episode. The preparer's host identity is asserted by the application. The runtime does no reviewer identity lookup.
+Use a trusted host to authenticate and authorize reviewers. Keep the review channel, approval API, clock, runtime configuration and episode files under host control. Serialize operations on an episode across all threads, sessions and processes. **Concurrent resume is unsupported and can duplicate external effects.** The preparer's host identity is asserted by the application. The runtime does no reviewer identity lookup.
 
 This local example uses a temporary target and a human at the terminal. The host supplies the proposal. The reviewed command receives the resolved target as its **last argument**. Arguments and file paths appear in plaintext in the review and evidence, so keep secrets out of them.
 
@@ -51,16 +51,19 @@ Present the complete snapshot returned by `pending_review`. It comes directly fr
 
 An approval is a historical decision. The most recent decision controls eligibility. Submit `approved=False` to reject or withdraw before dispatch. A subsequent approval requires an explicit new submission with an aware expiration time. The host must prevent replay of review submissions and retain any superseded decisions it needs for audit.
 
+Consent covers one episode and prepared action. A submitted snapshot must match its checkpoint at submission. A later checkpoint for that same draft can use the live decision. If the file drifts and then returns to its reviewed contents or absence, the original decision can become eligible again. Each dispatch still requires matching preflight, governance settings and current unexpired approval. Withdraw the grant if you want drift to end consent permanently, and prevent resubmission at the host.
+
 ## Diagnose a blocked continuation
 
 A checkpoint preserves the plan and episode. Before entering continuation and again at dispatch, the runtime checks the reviewed binding, decision, expiry, governance settings, executable contents and the declared target's contents or absence. Missing or invalid authority leaves the original checkpoint untouched at entry. A late denial can create another checkpoint for the same draft. Fetch its ID with `pending_review`. A changed command or intentionally changed file baseline needs a new preparation and review.
 
-A plain governance veto creates no approvable command. For inconsistent state, preserve the episode and [check the checkpoint](/reference/python-api#diagnose-a-rejected-checkpoint). Use `ns.resume_run` directly for prepared tools. Calling the evidence-only `ns.resume` first can consume the lifecycle transition.
+A plain governance veto creates no approvable command. The default enforced veto is terminal. With `governance_pause_on_veto=True`, resuming from the checkpoint runs governance again and can pause again. For inconsistent state, preserve the episode and [check the checkpoint](/reference/python-api#diagnose-a-rejected-checkpoint). Use `ns.resume_run` directly for prepared tools. Calling the evidence-only `ns.resume` first can consume the lifecycle transition.
 
 ## Verify what happened
 
 - A returned episode ID can mean the run remains paused. Inspect `ns.paths(episode)` and check for a terminal `final.json` and `manifest.json`.
-- The pending, approved, execution-start and result events share a review fingerprint. The approval and execution events identify the decision. A start records an attempt. A completed process supplies arguments, working directory and exit code. Check the external system separately for the intended effect.
+- The pending, approved, execution-start and result events share a review fingerprint. The approval and execution events identify the decision. A start records pre-dispatch intent. The runtime then checks the prepared object and file preflight again, rereads the decision and checks expiry immediately before adapter handoff. A late `tool.authz.denied` with `dispatched=false` means no handoff. Authority or files can still change between these checks and process creation. A completed process supplies arguments, working directory and exit code. Check the external system separately for the intended effect.
+- A nonzero exit, timeout or launch failure produces execution error evidence. A timeout can follow partial effects. Successful invocation alone leaves verification unverified. The declared target is authorization metadata, a preflight input and an argument.
 - A sealed episode rejects sequential retry. File checks and process creation are separate operations. There is no transaction, crash-safe exactly-once execution or sandbox. The subprocess can affect resources beyond its declared target. Scripts, libraries, other files and downstream calls are outside this preflight.
 
 See [Python API](/reference/python-api#prepared-subprocess-approval) and the installed-package test in `tests/integration/test_public_approval.py`.

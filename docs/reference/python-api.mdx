@@ -597,7 +597,7 @@ Development builds expose `from noesis import approvals`. This path uses the cur
 | `approvals.record_decision(episode_id, *, review, approver_id, approved, expires_at=None)` | Submit the original snapshot and an externally authorized boolean decision. Approval requires a timezone-aware datetime. False rejects or revokes. Return a decision ID. A mismatched snapshot raises `approvals.ApprovalDecisionBindingError`. |
 | `ns.resume_run(episode_id, checkpoint_id=review["checkpoint_id"])` | Continue the prepared action after planning if authorized. Return the same ID even when waiting. A sealed retry raises `approvals.RunSealedError`. |
 
-See the [review example and trust assumptions](/guides/human-in-the-loop). Coverage is per invocation.
+See the [review example and trust assumptions](/guides/human-in-the-loop). Coverage is per invocation. The host must authenticate reviewers, protect local records and serialize episode access. Concurrent resume is unsupported and can duplicate effects. A decision can cover later checkpoints of the same episode and prepared draft, including after the reviewed file baseline is restored. The current decision, expiry and material binding are checked again at dispatch. The file argument does not confine the process.
 
 - **Enforced** applies to this prepared subprocess. Noēsis can prevent dispatch.
 - **Observed** applies when Noēsis receives execution evidence without assured control of the reported behavior, such as an adapter's outer result.
