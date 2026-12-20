@@ -56,7 +56,7 @@ class ArtifactsCommand:
             manifest_path = self._resolve_manifest_path(args.target, ctx)
             verifier = ManifestVerifier(run_dir=manifest_path.parent, strict=bool(args.strict))
             report = verifier.verify_path(manifest_path)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as err:
+        except (OSError, ValueError, OverflowError, TypeError, KeyError, AttributeError) as err:
             missing = isinstance(err, FileNotFoundError)
             if args.json:
                 issue = {"kind": "missing" if missing else "invalid", "name": args.target, "detail": str(err)}

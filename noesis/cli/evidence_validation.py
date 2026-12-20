@@ -8,6 +8,60 @@ from noesis.usecases.finalization import map_outcome_to_final_contract
 from noesis.usecases.verification_evaluator import compute_outcome
 
 
+def _review_issues(events: Sequence[dict[str, Any]]) -> list[str]:
+    """Follow the public prepared draft across interruptions, one decision per attempt."""
+    issues = []
+    pending = approved = started = None
+    completed = denied = False
+    for event in events:
+        if event.get("event_type") == "run.resume":
+            approved = started = None
+            completed = denied = False
+        if event["phase"] != "tool":
+            if event["phase"] == "act" and pending and not completed:
+                issues.append("events.jsonl prepared act lacks an execution result")
+            continue
+        payload = event["payload"]
+        name = payload.get("event_name")
+        if name == "tool.approval.pending":
+            pending = payload if payload.get("review_fingerprint") else None
+            continue
+        if name == "tool.authz.denied" and payload.get("dispatched") is False:
+            denied = True
+            continue
+        if name not in ("tool.approved", "tool.execution.started", "tool.execution.succeeded", "tool.execution.failed"):
+            continue
+        if not (payload.get("review_fingerprint") or (pending and pending.get("review_fingerprint"))):
+            continue  # Internal tools can operate without a public review.
+        if not pending or any(
+            not payload.get(key) or payload[key] != pending.get(key)
+            for key in ("request_id", "draft_id", "review_fingerprint")
+        ):
+            issues.append(f"{name} disagrees with pending review")
+        if denied or completed:
+            issues.append(f"{name} after denial or completion")
+        if name == "tool.approved":
+            approved = event
+            if not payload.get("decision_id") or not payload.get("approver_id"):
+                issues.append("tool.approved missing decision or reviewer")
+            continue
+        if not approved or payload.get("decision_id") != approved["payload"].get("decision_id"):
+            issues.append(f"{name} lacks a matching approval")
+        if name == "tool.execution.started":
+            if not approved or event.get("caused_by") != approved["id"]:
+                issues.append("tool.execution.started lacks causal approval")
+            if pending and payload.get("candidate_id") != pending.get("candidate_id"):
+                issues.append("tool.execution.started candidate mismatch")
+            started = event
+        else:
+            if not started or event.get("caused_by") != started["id"]:
+                issues.append(f"{name} lacks causal start")
+            if name == "tool.execution.succeeded" and payload.get("exit_code") != 0:
+                issues.append("successful subprocess missing zero exit code")
+            completed = True
+    return issues
+
+
 def validate_evidence(
     summary: dict[str, Any],
     events: Sequence[dict[str, Any]],
@@ -17,22 +71,33 @@ def validate_evidence(
 ) -> list[str]:
     if not events:
         return ["events.jsonl is empty"]
-    issues: list[str] = []
+    issues = _review_issues(events)
+    if events[0]["phase"] != "start" or not any(e["phase"] == "plan" for e in events):
+        issues.append("events.jsonl missing initial start or plan")
     episode = summary.get("episode_id", events[0].get("episode_id"))
+    flags = summary.get("flags") or {}
     candidate = None
-    governed = blocked = acted = paused = False
+    governance = None
+    blocked = failed_closed = acted = paused = False
     execution = terminal = act_outcome = None
     pending_dispatch = False
+    seen: set[str] = set()
     for line, event in enumerate(events, 1):
         where = f"events.jsonl: line {line}"
         if event.get("episode_id") != episode:
             issues.append(f"{where} episode_id mismatch")
         phase, payload = event["phase"], event["payload"]
+        if event.get("caused_by") and event["caused_by"] not in seen:
+            issues.append(f"{where} missing preceding causal parent")
+        if not event["id"].strip() or event["id"] in seen:
+            issues.append(f"{where} missing or duplicate event identity")
+        seen.add(event["id"])
         if phase == "runtime" and event.get("event_type") == "run.resume":
             if terminal or pending_dispatch:
                 issues.append(f"{where} invalid resume after termination or unresolved dispatch")
             candidate = None
-            governed = blocked = acted = paused = False
+            governance = None
+            blocked = failed_closed = acted = paused = False
             act_outcome = execution = None
         elif phase == "runtime" and event.get("event_type") == "run.interrupt":
             paused = True
@@ -41,7 +106,12 @@ def validate_evidence(
         elif phase == "governance":
             if acted:
                 issues.append(f"{where} governance must precede act")
-            governed = True
+            governance = payload
+            failed_closed = (
+                payload.get("error") is not None
+                and payload["mode"] == "enforce"
+                and payload["failure_policy"] == "fail_closed"
+            )
             if not candidate:
                 issues.append(f"{where} governance requires a preceding action_candidate")
             veto = payload["decision"] == "veto" and payload["mode"] == "enforce" and payload.get("error") is None
@@ -50,25 +120,33 @@ def validate_evidence(
             blocked = blocked or veto
         elif phase == "act":
             acted = True
-            if blocked or paused or terminal:
-                issues.append(f"{where} act after veto, interrupt or termination")
+            if blocked or failed_closed or paused or terminal:
+                issues.append(f"{where} act after block, interrupt or termination")
             if payload.get("action_candidate_id") and payload["action_candidate_id"] != candidate:
                 issues.append(f"{where} act candidate mismatch")
             if payload.get("synthetic"):
                 act_outcome = payload.get("outcome")
+                if not act_outcome:
+                    issues.append(f"{where} missing act outcome")
+        elif phase == "insight" and terminal:
+            success = payload.get("metrics", {}).get("success")
+            if success is not None and success != (terminal == "ok"):
+                issues.append(f"{where} insight disagrees with termination")
         elif phase == "tool":
             name = payload.get("event_name")
             if name == "tool.execution.started":
-                if blocked or paused or terminal:
-                    issues.append(f"{where} dispatch intent after veto, interrupt or termination")
+                if blocked or failed_closed or paused or terminal:
+                    issues.append(f"{where} dispatch intent after block, interrupt or termination")
                 pending_dispatch = True
             if name == "tool.authz.denied" and payload.get("dispatched") is False:
                 pending_dispatch = False
             if name in ("tool.execution.failed", "tool.execution.succeeded", "tool.replayed"):
-                if blocked or paused or terminal:
-                    issues.append(f"{where} tool result after veto, interrupt or termination")
+                if blocked or failed_closed or paused or terminal:
+                    issues.append(f"{where} tool result after block, interrupt or termination")
                 pending_dispatch = False
                 execution = "error" if name == "tool.execution.failed" else "ok"
+                if "status" in payload and payload["status"] != name.split(".")[-1]:
+                    issues.append(f"{where} tool status disagrees with event name")
                 if "exit_code" in payload and (payload["exit_code"] == 0) != (execution == "ok"):
                     issues.append(f"{where} tool exit code conflicts with execution result")
         elif phase == "terminate":
@@ -78,6 +156,10 @@ def validate_evidence(
 
     if pending_dispatch:
         issues.append("events.jsonl missing execution result or authorization rejection")
+    if state is not None and state.get("episode", {}).get("id") != episode:
+        issues.append("state.json episode mismatch")
+    if failed_closed and terminal != "error":
+        issues.append("fail-closed governance failure requires error termination")
     if paused and terminal is None and not summary and final is None:
         if state is not None and state.get("outcomes", {}).get("status") != "partial":
             issues.append("state.json must be partial during interruption")
@@ -86,8 +168,12 @@ def validate_evidence(
         return [*issues, "events.jsonl missing or invalid termination"]
     if blocked != (terminal == "vetoed"):
         issues.append("governance veto and terminate.status disagree")
-    if (summary.get("flags") or {}).get("governance_mode") in ("audit", "enforce") and not governed and (
-        acted or terminal == "ok"
+    if governance is not None:
+        for key in ("mode", "failure_policy"):
+            if flags.get("governance_" + key) != governance[key]:
+                issues.append(f"summary.json governance {key} disagrees with final evaluation")
+    if flags.get("governance_mode") in ("audit", "enforce") and not governance and (
+        candidate or acted or terminal == "ok"
     ):
         issues.append("events.jsonl missing governance decision")
     if terminal == "ok" and not acted:
@@ -97,16 +183,26 @@ def validate_evidence(
     if execution and (execution != terminal or execution != act_outcome):
         issues.append("tool result disagrees with act or terminate")
     if state is not None:
-        if state.get("episode", {}).get("id") != episode or state.get("outcomes", {}).get("status") != terminal:
+        if state.get("outcomes", {}).get("status") != terminal:
             issues.append("state.json episode or outcome disagrees with events")
+        if execution:
+            for action in state.get("outcomes", {}).get("actions", []):
+                if action.get("x-tool_draft_id") and action.get("result_status") not in (
+                    ("succeeded", "replayed") if execution == "ok" else ("failed",)
+                ):
+                    issues.append("state.json action disagrees with tool result")
     adapter = summary.get("adapter_result")
-    verification = summary.get("verification") or {}
+    verification = summary.get("verification")
     if adapter not in ("success", "error", "skipped") or not isinstance(verification, dict):
         return [*issues, "summary.json invalid adapter_result or verification"]
     if (terminal == "ok") != (adapter == "success") or (acted and adapter == "skipped") or (
         terminal == "vetoed" and adapter != "skipped"
     ):
         issues.append("summary.json adapter_result disagrees with execution")
+    if type(verification.get("provided")) is not bool or (
+        verification.get("passed") is not None and type(verification["passed"]) is not bool
+    ):
+        issues.append("summary.json invalid verification booleans")
     try:
         outcome = compute_outcome(
             adapter_result=adapter, verification_provided=verification.get("provided", False),

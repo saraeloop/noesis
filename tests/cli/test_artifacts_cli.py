@@ -125,3 +125,7 @@ def test_manifest_read_errors_are_json(tmp_path: Path, capsys) -> None:
     (tmp_path / "manifest.json").write_text("{")
     assert main(cmd) == 2
     assert json.loads(capsys.readouterr().out)["issues"][0]["kind"] == "invalid"
+    for malformed in ("{}", '{"episode_id":"ep","files":[{"name":"x","sha256":"x","size_bytes":1e999}]}'):
+        (tmp_path / "manifest.json").write_text(malformed)
+        assert main(cmd) == 2
+        assert json.loads(capsys.readouterr().out)["issues"][0]["kind"] == "invalid"

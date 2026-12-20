@@ -828,6 +828,9 @@ def _validate_events(events: Iterable[Dict[str, Any]], file_label: str) -> List[
     validator = Draft202012Validator(_events_schema())
     governance = Draft202012Validator(json.loads(Path(schema_path("governance")).read_text(encoding="utf-8")))
     for index, event in enumerate(events, start=1):
+        timestamp = parse_iso(event.get("timestamp", ""))
+        if timestamp is None or timestamp.tzinfo is None:
+            issues.append(_format_issue(file_label, schema_label, "$.timestamp", "invalid date-time", line=index))
         if event.get("phase") == "governance":
             payload = event.get("payload")
             for error in governance.iter_errors(payload):

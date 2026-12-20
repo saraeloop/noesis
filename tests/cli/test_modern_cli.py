@@ -189,3 +189,60 @@ def test_strict_consistency_on_sealed_failure(tmp_path, capsys, file):
         path.write_text(json.dumps(artifact))
     assert cli_main(cmd) == 1
     assert json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
+
+
+@pytest.mark.parametrize("change", ["fail_closed", "mode", "missing_approval", "decision", "missing_dispatch",
+                                    "state_action", "missing_first_governance", "timestamp"])
+def test_strict_prepared_evidence_requires_consistent_authority(tmp_path, capsys, change):
+    from datetime import datetime, timedelta, timezone
+    import sys
+    import noesis as ns
+    from noesis import approvals
+
+    original = ns.get()
+    try:
+        ns.set(runs_dir=str(tmp_path), planner_mode="minimal", governance_mode="enforce",
+               governance_failure_policy="fail_closed")
+        episode = approvals.prepare_subprocess(
+            "Inspect record", argv=[sys.executable, "-I", "-c", "pass"], target=tmp_path / "target",
+        )
+        root = Path(ns.paths(episode)["dir"])
+        cmd = ["view", str(root), "--fail-on-invalid", "--json"]
+        assert cli_main(cmd) == 0
+        assert not json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
+        review = approvals.pending_review(episode)
+        approvals.record_decision(
+            episode, review=review, approved=True, approver_id="host",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])
+    finally:
+        ns.set(**original)
+    assert cli_main(cmd) == 0
+    assert not json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
+    path = root / "events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    decisions = [e for e in events if e["phase"] == "governance"]
+    if change == "fail_closed":
+        decisions[-1]["payload"].update(decision="audit", error={"type": "RuntimeError", "message": "boom"})
+    elif change == "mode":
+        decisions[-1]["payload"].update(mode="audit", decision="veto")
+    elif change == "missing_first_governance":
+        events.remove(decisions[0])
+    elif change == "missing_approval":
+        events = [e for e in events if e["payload"].get("event_name") != "tool.approved"]
+    elif change == "missing_dispatch":
+        events = [e for e in events if not e["payload"].get("event_name", "").startswith("tool.execution.")]
+    elif change == "timestamp":
+        decisions[-1]["timestamp"] = "invalid"
+    elif change == "decision":
+        result = next(e for e in events if e["payload"].get("event_name") == "tool.execution.succeeded")
+        result["payload"]["decision_id"] = "other"
+    else:
+        state_path = root / "state.json"
+        state = json.loads(state_path.read_text())
+        state["outcomes"]["actions"][0]["result_status"] = "failed"
+        state_path.write_text(json.dumps(state))
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    assert cli_main(cmd) == 1
+    assert json.loads(capsys.readouterr().out)["dashboard"]["validation_issues"]
