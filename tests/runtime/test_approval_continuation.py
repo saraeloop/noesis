@@ -22,7 +22,13 @@ def command(tmp_path):
         episode = approvals.prepare_subprocess(
             "Apply record",
             target=target,
-            argv=[sys.executable, "-c", "import sys; open(sys.argv[2],'a').write(sys.argv[1])", "ok"],
+            argv=[
+                sys.executable,
+                "-c",
+                "import sys; open(sys.argv[1],'a').write('start'); open(sys.argv[3],'a').write(sys.argv[2])",
+                str(tmp_path / "journal"),
+                "ok",
+            ],
         )
         review = approvals.pending_review(episode)
         _approve(episode, review)
@@ -148,3 +154,60 @@ def test_revocation_during_dispatch_preflight_is_honored(command, monkeypatch):
     assert not target.exists()
     assert "tool.execution.started" not in (root / "events.jsonl").read_text()
     assert approvals.pending_review(episode)["invocation"] == review["invocation"]
+
+
+@pytest.mark.parametrize("change", ["expiry", "revoke", "target"])
+def test_authority_after_blocking_start_record(command, monkeypatch, change):
+    from noesis.usecases.tool_invocation import review as guard
+    from noesis.usecases.tool_invocation.runtime_bridge import RuntimeToolEventRecorder
+
+    episode, review, target, root = command
+    record = RuntimeToolEventRecorder.record
+    (path,) = (root / "tool_invocations/approvals").glob("*.json")
+    decision = json.loads(path.read_text())
+
+    class DelayedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(decision["expires_at"]).astimezone(tz)
+
+    def delay(self, **kwargs):
+        record(self, **kwargs)
+        if kwargs["event_name"] == "tool.execution.started":
+            if change == "expiry":
+                patch.setattr(guard, "datetime", DelayedClock)
+            elif change == "revoke":
+                path.write_text(json.dumps({**decision, "status": "rejected"}))
+            else:
+                target.write_text("changed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RuntimeToolEventRecorder, "record", delay)
+        ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])
+    assert not target.with_name("journal").exists()
+    assert (target.read_text() if target.exists() else "") == ("changed" if change == "target" else "")
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+    tools = [e for e in events if e["phase"] == "tool"]
+    start, denial = tools[-2:]
+    assert start["payload"]["stage"] == "pre_dispatch"
+    assert denial["payload"]["event_name"] == "tool.authz.denied"
+    assert denial["payload"]["dispatched"] is False
+    assert denial["caused_by"] == start["id"]
+    assert not (root / "final.json").exists()
+    again = approvals.pending_review(episode)
+    assert again["invocation"] == review["invocation"]
+    target.unlink(missing_ok=True)
+    _approve(episode, again)
+    ns.resume_run(episode, checkpoint_id=again["checkpoint_id"])
+    assert target.read_text() == "ok"
+    assert target.with_name("journal").read_text() == "start"
+
+
+@pytest.mark.parametrize("key,value", [("decision_id", None), ("approver_id", " "), ("approver_id", 3)])
+def test_invalid_decision_identity(command, key, value):
+    episode, review, target, root = command
+    (path,) = (root / "tool_invocations/approvals").glob("*.json")
+    path.write_text(json.dumps({**json.loads(path.read_text()), key: value}))
+    ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])
+    assert not target.exists()
+    assert approvals.pending_review(episode) == review

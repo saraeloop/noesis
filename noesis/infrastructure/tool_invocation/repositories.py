@@ -90,6 +90,12 @@ class FileApprovalDecisionRepository:
             return None
         if payload.get("status") not in (ApprovalDecisionStatus.APPROVED.value, ApprovalDecisionStatus.REJECTED.value):
             return None
+        for key in ("decision_id", "approver_id"):
+            value = payload.get(key)
+            if key == "approver_id" and value is None:  # Optional on internal decisions.
+                continue
+            if not isinstance(value, str) or not value.strip():
+                return None
         return _approval_from_dict(payload)
 
 
@@ -155,7 +161,7 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None

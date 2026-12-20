@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from noesis.domain.action_candidates import ActionCandidate, RedactionSpec
 from noesis.domain.planner.interfaces import ActuationResult, Actuator, EventBus
+from noesis.domain.tool_contract.event_names import TOOL_AUTHZ_DENIED
 from noesis.domain.state import NoesisState, PlanStep
 from noesis.domain.tool_contract import (
     ApprovalDecisionBindingError,
@@ -189,6 +190,12 @@ class ToolContractContinuationActuator(Actuator):
             )
         except (ApprovalDecisionRequiredError, ApprovalDecisionBindingError) as exc:
             self.error = exc
+            recorder.record(
+                run_id=prepared.run_id,
+                request_id=prepared.request_id,
+                event_name=TOOL_AUTHZ_DENIED,
+                payload={"draft_id": prepared.draft_id, "dispatched": False, "reason": str(exc)},
+            )
             self.ports.prepared_repository.save(replace(prepared, status=PreparedInvocationStatus.PENDING_APPROVAL))
             self.pause_required = True
             self.pause_cause_event_id = _latest_event_id(self.run_dir)

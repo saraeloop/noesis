@@ -175,6 +175,18 @@ class PublicApproval(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertFalse(self.journal.exists())
 
+    def test_same_draft_grant_survives_checkpoint_and_restored_preflight(self):
+        self.approve()
+        checkpoint = ns.checkpoint(self.episode)["checkpoint_id"]
+        self.assertNotEqual(checkpoint, self.checkpoint)
+        self.target.write_text("changed")
+        ns.resume_run(self.episode, checkpoint_id=checkpoint)
+        self.assertFalse(self.journal.exists())
+        self.target.unlink()
+        ns.resume_run(self.episode, checkpoint_id=checkpoint)
+        self.assertEqual(self.target.read_text(), "apply\n")
+        self.assertEqual(len(self.journal.read_text().splitlines()), 1)
+
     def test_wrong_review_or_episode(self):
         other = self.propose()
         for episode, index in [(self.episode, -2), (self.episode, -1), (other, None)]:

@@ -143,8 +143,20 @@ def execute_prepared_tool_invocation(
         run_id=run_id,
         request_id=prepared.request_id,
         event_name=TOOL_EXECUTION_STARTED,
-        payload={"draft_id": draft_id, "candidate_id": prepared.governance.candidate_id, **binding},
+        payload={
+            "draft_id": draft_id,
+            "candidate_id": prepared.governance.candidate_id,
+            "stage": "pre_dispatch",
+            **binding,
+        },
     )
+    if review_guard:
+        # Recording start may block. Recheck the exact object handed to the
+        # adapter, then read the live decision and sample time last.
+        review_guard.check(prepared, decision)
+        if approval_repository.load(run_id=run_id, draft_id=draft_id) != decision:
+            raise ApprovalDecisionBindingError("approval changed before dispatch")
+        review_guard.check_expiry(decision)
     result = dispatch.execute(invocation=prepared)
     idempotency_store.record(invocation=prepared, result=result)
     receipt = {}
