@@ -163,6 +163,19 @@ jobs:
       - run: uv run --locked --all-extras python -m pytest
         if: needs.determine-changes.outputs.contracts == 'true'
 
+  # GitHub appends each matrix value to the job name. Preserve the exact
+  # required status and fail if a matrix member failed or never ran.
+  unit-test-status:
+    name: unit-tests (pytest)
+    needs: unit-tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both Python jobs
+        env:
+          MATRIX_RESULT: ${{ needs.unit-tests.result }}
+        run: test "$MATRIX_RESULT" = success
+
   diagnostics:
     name: diagnostics --check-all
     needs: determine-changes
@@ -262,12 +275,44 @@ jobs:
       - run: uv run --locked python -m build
         if: needs.determine-changes.outputs.contracts == 'true'
 
+      - name: Inspect wheel and source distribution
+        if: needs.determine-changes.outputs.contracts == 'true'
+        run: |
+          uv run --locked python - <<'PY'
+          from pathlib import Path
+          import subprocess, tarfile, zipfile
+
+          tracked = set(subprocess.check_output(["git", "ls-files"], text=True).splitlines())
+          (wheel,) = Path("dist").glob("*.whl")
+          (source,) = Path("dist").glob("*.tar.gz")
+          with zipfile.ZipFile(wheel) as archive:
+              assert archive.testzip() is None
+              files = {name for name in archive.namelist() if ".dist-info/" not in name}
+              assert files and all(name.startswith("noesis/") for name in files)
+          with tarfile.open(source) as archive:
+              sources = {m.name.split("/", 1)[1] for m in archive if m.isfile()} - {"PKG-INFO"}
+          assert files <= sources <= tracked, (files - sources, sources - tracked)
+          assert not any(name.startswith(("internals/", "internals-docs/", ".codex/")) for name in sources)
+          print(f"Checked {len(files)} packaged files and {len(sources)} tracked source entries")
+          PY
+
       - name: Exercise public approval against the installed wheel
         if: needs.determine-changes.outputs.contracts == 'true'
         run: |
           uv venv "$RUNNER_TEMP/approval"
           uv pip install --python "$RUNNER_TEMP/approval/bin/python" dist/*.whl
           "$RUNNER_TEMP/approval/bin/python" -I tests/integration/test_public_approval.py -v
+
+      - name: Verify installed CLI and episode artifacts
+        if: needs.determine-changes.outputs.contracts == 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/approval/bin"
+          uv pip check --python "$bin/python"
+          "$bin/python" -I -c 'from importlib.metadata import version; assert version("noesis-core") == "1.1.0.dev0"'
+          episode=$("$bin/python" -I -c 'import noesis as ns; print(ns.run("Inspect local artifacts", intuition=False))')
+          "$bin/noesis" view "$episode" --fail-on-invalid --json | jq -e '.dashboard.validation_issues == []'
+          "$bin/noesis" artifacts verify "$episode" --strict --json | jq -e '.status == "ok"'
 
   contracts-skip-note:
     name: contracts checks (not required)
