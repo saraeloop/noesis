@@ -224,6 +224,14 @@ def _latest_event_id(run_dir: Path) -> str | None:
     return event_id if isinstance(event_id, str) and event_id.strip() else None
 
 
+def _episode_lifecycle(setup: _EpisodeRuntime) -> RunLifecycleService:
+    service = create_run_lifecycle_service(context=setup.runtime_context, workspace=setup.episode_ctx.workspace)
+    if setup.determinism and setup.event_id_factory:
+        service.now_fn = setup.now_fn
+        service.id_factory = setup.event_id_factory
+    return service
+
+
 def _persist_pause(
     setup: _EpisodeRuntime, result: EpisodeResult, lifecycle: RunLifecycleService | None,
 ) -> None:
@@ -427,6 +435,7 @@ def resume_run(
         checkpoint_id=checkpoint_id,
     )
     setup = _bootstrap_resumed_episode(
+        event_offset=checkpoint.event_offset,
         episode_id=episode_id,
         context=app,
         workspace=workspace_path,
@@ -460,6 +469,8 @@ def resume_run(
         # Remain paused at the original checkpoint. Entering the runner would
         # append run.resume and replace the state bound to that checkpoint.
         return episode_id
+    if determinism and actuation_bindings is None:
+        service = _episode_lifecycle(setup)
     resume_event_id = service.resume(
         episode_id,
         checkpoint_id=checkpoint_id,
@@ -761,12 +772,14 @@ def _parse_governance_failure_policy(raw: object, mode: GovernanceMode) -> Gover
     return GovernanceFailurePolicy(s)
 
 
-def _init_clock(determinism: "_DeterminismConfig | None") -> tuple[RuntimeClock | None, Callable[[], str]]:
+def _init_clock(
+    determinism: "_DeterminismConfig | None", *, resume_at: datetime | None = None,
+) -> tuple[RuntimeClock | None, Callable[[], str]]:
     if determinism:
         from noesis.runtime.determinism import DeterministicClock
 
         run_clock = DeterministicClock(
-            start_at=determinism.clock.start_at,
+            start_at=max(determinism.clock.start_at, resume_at) if resume_at else determinism.clock.start_at,
             tick_ms=determinism.clock.tick_ms,
         )
         return run_clock, lambda: run_clock.now().isoformat()
@@ -1025,6 +1038,7 @@ def _bootstrap_episode(
 
 def _bootstrap_resumed_episode(
     *,
+    event_offset: int,
     episode_id: str,
     context: RuntimeContext,
     workspace: Path | None,
@@ -1044,8 +1058,15 @@ def _bootstrap_resumed_episode(
     run_dir = lifecycle.resolve_run_dir(episode_id)
 
     ids = EpisodeIds.from_episode(episode_id)
-    run_clock, now_fn = _init_clock(determinism)
-    event_id_factory = determinism.rng.event_id_factory(ids.directive_namespace) if determinism else None
+    # A fresh counter in the original namespace would alias earlier event IDs.
+    # Continue from the persisted timeline, including any wall-clock pause.
+    resume_at = None
+    event_id_factory = None
+    if determinism:
+        resume_at = datetime.fromisoformat(read_events(run_dir)[-1]["timestamp"])
+        namespace = determinism.rng.uuid_namespace(ids.directive_namespace, f"resume:{event_offset}")
+        event_id_factory = determinism.rng.event_id_factory(namespace)
+    run_clock, now_fn = _init_clock(determinism, resume_at=resume_at)
     verify_specs = normalize_verify(verify)
 
     probe_ctx = EpisodeContext(
@@ -1136,7 +1157,7 @@ def _run_episode(
         governance_mode = _parse_governance_mode(getattr(setup.cfg, "governance_mode", GovernanceMode.OFF))
         governance_pause_on_veto = bool(getattr(setup.cfg, "governance_pause_on_veto", False))
         lifecycle_service = (
-            create_run_lifecycle_service(context=setup.runtime_context, workspace=setup.episode_ctx.workspace)
+            _episode_lifecycle(setup)
             if governance_pause_on_veto
             else None
         )
@@ -1332,7 +1353,7 @@ async def _run_episode_async(
         governance_mode = _parse_governance_mode(getattr(setup.cfg, "governance_mode", GovernanceMode.OFF))
         governance_pause_on_veto = bool(getattr(setup.cfg, "governance_pause_on_veto", False))
         lifecycle_service = (
-            create_run_lifecycle_service(context=setup.runtime_context, workspace=setup.episode_ctx.workspace)
+            _episode_lifecycle(setup)
             if governance_pause_on_veto
             else None
         )
@@ -1599,6 +1620,7 @@ def run_graph(
     )
 
 
-_DeterminismConfig = None
 if TYPE_CHECKING:
     from .runtime.session.models import DeterminismConfig as _DeterminismConfig
+else:
+    _DeterminismConfig = None

@@ -35,13 +35,10 @@ def _map_input(
         if inspect.iscoroutine(payload):
             payload.close()
         raise TypeError("Direction mappers must return a payload synchronously")
-    # A successful mapper return establishes receipt at this boundary only.
-    receipt: dict[str, Any] = {"boundary": "mapper", "delivered": handoff is not None}
+    # Returning tells us only what was offered to the mapper, even if the graph fails.
+    receipt: dict[str, Any] = {"boundary": "mapper", "offered": handoff is not None}
     if handoff:
-        receipt["direction_event_id"] = str(handoff.direction_event_id)
-        receipt["plan_event_id"] = str(handoff.plan_event_id)
-        if handoff.intuition_event_id is not None:
-            receipt["intuition_event_id"] = str(handoff.intuition_event_id)
+        receipt.update(handoff.references())
     return payload, {"x-direction-handoff": receipt}
 
 

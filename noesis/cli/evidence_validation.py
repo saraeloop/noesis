@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from noesis.usecases.direction_handoff import recorded_handoff
 from noesis.usecases.finalization import map_outcome_to_final_contract
 from noesis.usecases.verification_evaluator import compute_outcome
 
@@ -60,6 +61,56 @@ def _review_issues(events: Sequence[dict[str, Any]]) -> list[str]:
                 issues.append("successful subprocess missing zero exit code")
             completed = True
     return issues
+
+
+def _handoff_issue(
+    prior: Sequence[dict[str, Any]], act: dict[str, Any], episode: str,
+) -> str | None:
+    """Check references against the guidance available to this invocation."""
+    receipt = act["payload"]["x-direction-handoff"]
+    # The event schema validates placement, keys and types before this pass.
+    prefix = prior
+    start = 0
+    for index, event in enumerate(prior):
+        if event.get("event_type") != "run.resume":
+            continue
+        offset = event["payload"].get("event_offset")
+        checkpoint_id = event["payload"].get("checkpoint_id")
+        if type(offset) is not int or not start < offset < index:
+            return "missing checkpoint prefix"
+        start = index + 1
+        checkpoint = prior[offset]
+        parent = prior[offset - 1]["id"]
+        if (not isinstance(checkpoint_id, str) or not checkpoint_id.strip()
+                or checkpoint.get("event_type") != "run.checkpoint"
+                or checkpoint["payload"].get("checkpoint_id") != checkpoint_id
+                or checkpoint["payload"].get("event_offset") != offset
+                or checkpoint.get("caused_by") != parent
+                or event.get("caused_by") not in (prior[index - 1]["id"], parent)):
+            return "checkpoint prefix mismatch"
+        prefix = prior[:offset]
+
+    # A historical source is never the execution parent of a resumed Act.
+    attempt = prior[start:]
+    decision = next((e for e in reversed(attempt) if e["phase"] == "governance"), None)
+    if decision and act.get("caused_by") != decision["id"]:
+        return "act bypasses the governance event"
+    if start:
+        parent = act.get("caused_by")
+        for event in reversed(attempt):
+            if event["id"] == parent:
+                parent = event.get("caused_by")
+        if parent != prior[start - 1]["id"]:
+            return "act does not descend from resume"
+    if receipt.get("delivered") is False:
+        return None  # Early builds never offered guidance on resume.
+    expected = recorded_handoff(prefix, episode)
+    if receipt.get("offered") is False:
+        return "available guidance missing from offer" if expected else None
+    refs = {key: value for key, value in receipt.items() if key.endswith("_event_id")}
+    if expected is None or refs != expected.references():
+        return "source references disagree with the applied plan and assessment"
+    return None
 
 
 def validate_evidence(
@@ -119,6 +170,10 @@ def validate_evidence(
                 issues.append(f"{where} governance.enforced conflicts with decision and mode")
             blocked = blocked or veto
         elif phase == "act":
+            if "x-direction-handoff" in payload:
+                issue = _handoff_issue(events[:line - 1], event, event["episode_id"])
+                if issue:
+                    issues.append(f"{where} x-direction-handoff {issue}")
             acted = True
             if blocked or failed_closed or paused or terminal:
                 issues.append(f"{where} act after block, interrupt or termination")

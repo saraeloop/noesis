@@ -278,25 +278,33 @@ The mapper runs after any configured pre-act gate and before the graph runs.
 Return a concrete payload, even when the graph itself is asynchronous. A mapper
 error fails the adapter attempt without retrying the task-only mapper.
 
-- `direction=None` means no Direction was applied and recorded for this invocation.
-  This includes minimal planning and skipped directives. The runtime does not
-  reconstruct guidance from checkpoint history.
-- `direction.plan` is an immutable tuple of the applied plan's ordered
-  `kind:description` strings. `direction.assessment` is the frozen
-  `IntuitionAssessment` used for planning, or `None` if planning had no assessment.
-- An explicit `tool_constraints=()` stays empty, including on a veto signal.
-  Omitting constraints on an Intuition event uses the policy defaults.
-  Unknown constraint values raise an error. When inspecting older traces, a
-  missing field cannot establish that an empty list was delivered.
+- `direction.plan` is an ordered tuple of frozen `DirectionStep` values with
+  `id`, `kind` (a `PlanKind`) and `description`. These come from the applied
+  Plan's structured step records. The Direction event's `steps` describe planner
+  heuristics. They are separate from the plan the agent receives.
+- `direction.assessment` is the frozen `IntuitionAssessment` used for planning,
+  or `None` when planning had no assessment. Explicit `tool_constraints=()`
+  stays empty, including on a veto signal. Omitted constraints use the policy
+  defaults during initial planning. Unknown constraint values raise an error.
+- `direction=None` means no usable guidance is available. Examples include
+  minimal planning, a skipped directive and incomplete historical evidence.
 
-The Direction event records planning. On the concrete adapter Act event,
-`payload["x-direction-handoff"]` records successful mapper return.
-When `delivered` is true, follow `direction_event_id` to the recorded assessment,
-`plan_event_id` to the applied steps and, when present, `intuition_event_id` to
-the source. False means the mapper received `None`. A task-only mapper, a
-failed mapper or an enforced veto produces no receipt. Check the Act outcome
-separately. A graph can fail after mapping or discard guidance. To establish
-agent receipt, capture its input before its first proposal.
+On `ns.resume_run`, Noēsis checks the existing checkpoint and restores guidance
+only from the same episode's recorded prefix. It matches the original applied
+Direction to the structured Plan, the checkpoint's plan and the source
+Intuition when present. It does not rerun Intuition or replan. Ambiguous,
+malformed, unsupported or sparse guidance yields `None`. A missing constraint
+list cannot establish an empty list. Checkpoint and event-log integrity
+failures still stop continuation.
+
+The current governance mode applies on each attempt. A veto can pause again.
+A later blocked Direction is never used as guidance. Restoring guidance grants
+no authority and cannot satisfy a prepared action's approval requirements.
+
+The [mapper receipt](/reference/events#direction-mapper-receipt) on the concrete
+adapter Act records what Noēsis offered to a mapper that returned. Check the
+Act outcome separately. A graph can fail after mapping or discard guidance.
+To establish agent receipt, capture its input before its first proposal.
 
 The graph controls how it renders guidance. Keep diagnostic IDs out of prompts.
 Guidance supplies no permissions or approvals and leaves tool declarations

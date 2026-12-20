@@ -144,7 +144,7 @@ def test_reconstructed_delivery_before_first_proposal(approved, asynchronous):
     )
     assert act["payload"]["x-direction-handoff"] == {
         "boundary": "mapper",
-        "delivered": True,
+        "offered": True,
         "intuition_event_id": intuition["id"],
         "direction_event_id": direction["id"],
         "plan_event_id": plan["id"],
@@ -153,15 +153,15 @@ def test_reconstructed_delivery_before_first_proposal(approved, asynchronous):
     assert recorded["intuition_event_id"] == intuition["id"]
     assert recorded["status"] == "applied" and recorded["applied"]
     assert (
-        snapshot.plan
+        tuple(f"{step.kind.value}:{step.description}" for step in snapshot.plan)
         == tuple(plan["payload"]["steps"])
         == tuple(one(baseline, "plan")["payload"]["steps"])
     )
     assert (
-        "risk review" in snapshot.plan[0] and "supporting evidence" in snapshot.plan[0]
+        "risk review" in snapshot.plan[0].description and "supporting evidence" in snapshot.plan[0].description
     )
-    assert ("read-only" in snapshot.plan[1]) is not approved
-    assert "strict boundary checks" in snapshot.plan[2]
+    assert ("read-only" in snapshot.plan[1].description) is not approved
+    assert "strict boundary checks" in snapshot.plan[2].description
     assessment = snapshot.assessment
     assert assessment.risk_level is RiskLevel.HIGH
     assert assessment.evidence_ids == ("observation-1",)
@@ -211,7 +211,7 @@ def test_no_applied_direction_or_carryover(mode):
     assert agent.calls[1][1]["direction"] is None
     assert one(events, "act")["payload"]["x-direction-handoff"] == {
         "boundary": "mapper",
-        "delivered": False,
+        "offered": False,
     }
 
 
@@ -285,7 +285,7 @@ def test_mapper_receipt_cannot_claim_graph_success_or_consumption():
     act = one(events, "act")["payload"]
     assert agent.calls == [TASK]
     assert act["x-direction-handoff"]["boundary"] == "mapper"
-    assert act["x-direction-handoff"]["delivered"] is True
+    assert act["x-direction-handoff"]["offered"] is True
     assert act["outcome"] == "error"
 
 

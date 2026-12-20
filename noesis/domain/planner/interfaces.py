@@ -139,6 +139,12 @@ class DirectionHandoff:
     plan_event_id: UUID
     intuition_event_id: UUID | None
 
+    def references(self) -> dict[str, str]:
+        refs = {"direction_event_id": str(self.direction_event_id), "plan_event_id": str(self.plan_event_id)}
+        if self.intuition_event_id is not None:
+            refs["intuition_event_id"] = str(self.intuition_event_id)
+        return refs
+
 
 class EpisodeRequest(Protocol):
     """Lightweight view of the episode context available to planners/actuators."""

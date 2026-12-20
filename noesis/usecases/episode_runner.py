@@ -48,6 +48,7 @@ from noesis.domain.faculties.intuition import (
 from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotPolicy
 from noesis.domain.state import CognitiveEvent, CognitiveMetrics, CognitiveVerb, LineageTracker, NoesisState, PlanKind, PlanStep, OUTCOME_STATUS_VETOED
 from noesis.domain.verification import Assertion, FileContentReader, SnapshotPaths, VerificationSummary
+from noesis.usecases.direction_handoff import recorded_handoff
 from noesis.usecases.actuation.candidate_builder import DefaultActionCandidateBuilder
 from noesis.usecases.actuation.governed_actuator import ActionCandidateBuilder, GovernedActuator
 from noesis.usecases.snapshot_artifacts import SnapshotArtifactWriter
@@ -717,7 +718,7 @@ class EpisodeRunner:
         if anchor is None:
             raise ValueError("resume requires anchor metadata from checkpoint/resume lifecycle evidence")
         self._seed_lineage(context)
-        plan_anchor = self._validate_resume_anchor(context=context, anchor=anchor)
+        plan_anchor, prefix = self._validate_resume_anchor(context=context, anchor=anchor)
         state = self._deps.state_repository.init(request.context)
 
         plan_steps = list(plan) if plan is not None else list(state.plan.steps)
@@ -728,15 +729,22 @@ class EpisodeRunner:
             rationale=state.plan_rationale or "resumed from checkpoint",
             source="planner.resume",
         )
+        # References to the original plan are advisory. Execution still descends
+        # from run.resume and passes through the current governance gate.
+        handoff = recorded_handoff(prefix, context.episode_id)
+        if handoff and handoff.snapshot.plan != DirectionSnapshot.plan_steps(plan_steps):
+            handoff = None
         return self._execute_from_plan(
-            request=request,
+            request=replace(request, direction_handoff=handoff),
             state=state,
             plan=plan_steps,
             plan_anchor=plan_anchor,
             direction_event_id=None,
         )
 
-    def _validate_resume_anchor(self, *, context: EpisodeContextPort, anchor: ResumeAnchor) -> UUID:
+    def _validate_resume_anchor(
+        self, *, context: EpisodeContextPort, anchor: ResumeAnchor,
+    ) -> tuple[UUID, Sequence[Mapping[str, object]]]:
         if not anchor.checkpoint_id:
             raise ValueError("resume anchor requires checkpoint_id")
         if not anchor.state_hash:
@@ -793,7 +801,8 @@ class EpisodeRunner:
                 )
 
         try:
-            return UUID(anchor_event_id)
+            # Never use events appended after checkpoint creation as guidance.
+            return UUID(anchor_event_id), events[:anchor.event_offset] if anchor.event_offset else ()
         except ValueError as err:
             raise ValueError(f"resume anchor event id is not a valid UUID: {anchor_event_id}") from err
 
@@ -1009,7 +1018,7 @@ class EpisodeRunner:
         snapshot = None
         if directive and directive.applied and directive.status is DirectiveStatus.APPLIED:
             snapshot = DirectionSnapshot(
-                plan=tuple(f"{step.kind.value}:{step.description}" for step in plan),
+                plan=DirectionSnapshot.plan_steps(plan),
                 assessment=intuition,
             )
         plan_event = self._deps.event_bus.emit_plan(

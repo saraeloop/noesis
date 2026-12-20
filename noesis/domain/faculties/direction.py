@@ -7,6 +7,8 @@ from enum import Enum
 from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
 from uuid import UUID, uuid4
 
+from noesis.domain.state import PlanKind, PlanStep
+
 from .intuition import (
     Intuition,
     IntuitionAssessment,
@@ -25,6 +27,7 @@ from .versioning import current_version, is_compatible
 
 __all__ = [
     "DirectionSnapshot",
+    "DirectionStep",
     "DirectiveKind",
     "DirectiveStatus",
     "DirectiveDiff",
@@ -35,11 +38,24 @@ __all__ = [
 
 
 @dataclass(frozen=True, slots=True)
+class DirectionStep:
+    """Stable steering fields of an applied PlanStep, without mutable execution state."""
+
+    id: str
+    kind: PlanKind
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
 class DirectionSnapshot:
     """Advisory inputs for a graph mapper, in the order recorded by Plan."""
 
-    plan: tuple[str, ...]
+    plan: tuple[DirectionStep, ...]
     assessment: IntuitionAssessment | None
+
+    @staticmethod
+    def plan_steps(plan: Sequence[PlanStep]) -> tuple[DirectionStep, ...]:
+        return tuple(DirectionStep(step.id, step.kind, step.description) for step in plan)
 
 
 class DirectiveKind(str, Enum):
