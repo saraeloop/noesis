@@ -7,6 +7,8 @@ from enum import Enum
 from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
 from uuid import UUID, uuid4
 
+from noesis.domain.state import PlanKind, PlanStep
+
 from .intuition import (
     Intuition,
     IntuitionAssessment,
@@ -24,6 +26,8 @@ from .identifiers import DirectiveIdentifier, make_directive_identifier
 from .versioning import current_version, is_compatible
 
 __all__ = [
+    "DirectionSnapshot",
+    "DirectionStep",
     "DirectiveKind",
     "DirectiveStatus",
     "DirectiveDiff",
@@ -31,6 +35,27 @@ __all__ = [
     "DirectedIntuition",
     "planner_directive_from_intuition",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionStep:
+    """Stable steering fields of an applied PlanStep, without mutable execution state."""
+
+    id: str
+    kind: PlanKind
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionSnapshot:
+    """Advisory inputs for a graph mapper, in the order recorded by Plan."""
+
+    plan: tuple[DirectionStep, ...]
+    assessment: IntuitionAssessment | None
+
+    @staticmethod
+    def plan_steps(plan: Sequence[PlanStep]) -> tuple[DirectionStep, ...]:
+        return tuple(DirectionStep(step.id, step.kind, step.description) for step in plan)
 
 
 class DirectiveKind(str, Enum):
@@ -243,7 +268,7 @@ class DirectedIntuition(Intuition):
             risk_level=risk_level,
             salience_signals=tuple(salience_signals or ()),
             strategy_hints=tuple(strategy_hints or ()),
-            tool_constraints=tuple(tool_constraints or ()),
+            tool_constraints=tuple(tool_constraints) if tool_constraints is not None else None,
             scrutiny_level=scrutiny_level,
         )
 
@@ -275,7 +300,7 @@ class DirectedIntuition(Intuition):
             risk_level=risk_level,
             salience_signals=tuple(salience_signals or ()),
             strategy_hints=tuple(strategy_hints or ()),
-            tool_constraints=tuple(tool_constraints or ()),
+            tool_constraints=tuple(tool_constraints) if tool_constraints is not None else None,
             scrutiny_level=scrutiny_level,
         )
 
@@ -309,7 +334,7 @@ class DirectedIntuition(Intuition):
             risk_level=risk_level,
             salience_signals=tuple(salience_signals or ()),
             strategy_hints=tuple(strategy_hints or ()),
-            tool_constraints=tuple(tool_constraints or ()),
+            tool_constraints=tuple(tool_constraints) if tool_constraints is not None else None,
             scrutiny_level=scrutiny_level,
         )
 

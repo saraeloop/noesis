@@ -5,7 +5,7 @@ description: "Complete reference for Noēsis event types and their payloads."
 
 Events are stored in `events.jsonl` as newline-delimited JSON. Each event represents a phase transition in the cognitive loop.
 
-Current event schema version: `1.3.0` ([JSON schema](/schema/event/1.3.0.json)).
+Current event schema version: `1.4.0` ([JSON schema](/schema/event/1.4.0.json)).
 
 ## Integrity contract (`events.jsonl`)
 
@@ -20,6 +20,31 @@ Typical deterministic failures:
 - A truncated final line.
 - Invalid UTF-8 bytes in any record.
 - A malformed JSON record even when later lines are valid.
+
+## Direction mapper receipt
+
+Event schema 1.4.0 defines the optional `payload["x-direction-handoff"]` on
+a concrete adapter Act. A mapper must return before this receipt can be
+recorded. A legacy task mapper, mapper exception or enforced veto produces
+no receipt. Its absence alone does not explain what happened.
+
+- `boundary` is `"mapper"`. With `offered: true`, follow `direction_event_id`
+  for the applied assessment, `plan_event_id` for the structured plan and
+  `intuition_event_id` for the source when present.
+- `offered: false` means the argument was `None`. No source IDs are attached.
+- Earlier development traces used `delivered`. Readers accept that spelling
+  with the same limited meaning. New records use only `offered`.
+
+These references describe advisory inputs. On continuation, execution still
+descends from `run.resume` through the current governance decision when active.
+Use the receipt references to find the original guidance. Later vetoes can
+produce additional Direction events, and summary flags can describe the
+continuation configuration.
+
+`noesis view --fail-on-invalid` checks receipt shape and source links.
+`noesis artifacts verify --strict` checks the manifest and file inventory.
+Neither establishes what reached an agent beyond its mapper, influenced its
+choice or produced an external effect. Those require independent observation.
 
 ## Event structure
 

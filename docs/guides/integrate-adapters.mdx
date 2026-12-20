@@ -243,6 +243,74 @@ If you need to map the input task string to a structured payload, you can:
 - wrap the target and do the mapping inside your wrapper, or
 - if supported by the invocation path you're using, define a `__noesis_input_mapper__` callable that transforms the task before invocation.
 
+## Pass Direction to a graph
+
+On the development line, a graph passed to `ns.solve` or `ns.solve_async` can
+declare a synchronous `__noesis_direction_mapper__`. It takes precedence over
+`__noesis_input_mapper__` on that graph. Existing task-only mappers keep their
+single argument. Framework wrappers do not automatically forward this hook.
+
+```python
+import noesis as ns
+from noesis.direction import DirectionSnapshot, DirectedIntuition
+from noesis.intuition import ToolConstraint
+
+
+class Review(DirectedIntuition):
+    def advise(self, state):
+        return self.hint(advice="Inspect only", tool_constraints=(ToolConstraint.READ_ONLY,))
+
+
+class Agent:
+    def __noesis_direction_mapper__(self, task: str, *, direction: DirectionSnapshot | None):
+        return {"task": task, "guidance": direction}
+
+    def invoke(self, payload):
+        guidance = payload["guidance"]
+        return guidance.plan if guidance is not None else ()
+
+
+ns.set(planner_mode="meta")
+episode = ns.solve("Inspect the request", using=Agent(), intuition=Review())
+```
+
+The mapper runs after any configured pre-act gate and before the graph runs.
+Return a concrete payload, even when the graph itself is asynchronous. A mapper
+error fails the adapter attempt without retrying the task-only mapper.
+
+- `direction.plan` is an ordered tuple of frozen `DirectionStep` values with
+  `id`, `kind` (a `PlanKind`) and `description`. These come from the applied
+  Plan's structured step records. The Direction event's `steps` describe planner
+  heuristics. They are separate from the plan the agent receives.
+- `direction.assessment` is the frozen `IntuitionAssessment` used for planning,
+  or `None` when planning had no assessment. Explicit `tool_constraints=()`
+  stays empty, including on a veto signal. Omitted constraints use the policy
+  defaults during initial planning. Unknown constraint values raise an error.
+- `direction=None` means no usable guidance is available. Examples include
+  minimal planning, a skipped directive and incomplete historical evidence.
+
+On `ns.resume_run`, Noēsis checks the existing checkpoint and restores guidance
+only from the same episode's recorded prefix. It matches the original applied
+Direction to the structured Plan, the checkpoint's plan and the source
+Intuition when present. It does not rerun Intuition or replan. Ambiguous,
+malformed, unsupported or sparse guidance yields `None`. A missing constraint
+list cannot establish an empty list. Checkpoint and event-log integrity
+failures still stop continuation.
+
+The current governance mode applies on each attempt. A veto can pause again.
+A later blocked Direction is never used as guidance. Restoring guidance grants
+no authority and cannot satisfy a prepared action's approval requirements.
+
+The [mapper receipt](/reference/events#direction-mapper-receipt) on the concrete
+adapter Act records what Noēsis offered to a mapper that returned. Check the
+Act outcome separately. A graph can fail after mapping or discard guidance.
+To establish agent receipt, capture its input before its first proposal.
+
+The graph controls how it renders guidance. Keep diagnostic IDs out of prompts.
+Guidance supplies no permissions or approvals and leaves tool declarations
+unchanged. Governance still evaluates the adapter candidate under the configured
+mode. Calls a graph makes internally require their own enforcement.
+
 ## Plain functions
 
 The simplest adapter is a plain Python function:

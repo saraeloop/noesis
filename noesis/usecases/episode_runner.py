@@ -20,11 +20,13 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from noesis.domain.planner.interfaces import (
     Actuator,
     ActuationResult,
+    DirectionHandoff,
     EventBus,
     Planner,
 )
 from noesis.domain.planner.meta import MetaPlanner
 from noesis.domain.faculties.direction import (
+    DirectionSnapshot,
     DirectiveStatus,
     PlannerDirective,
     planner_directive_from_intuition,
@@ -46,6 +48,7 @@ from noesis.domain.faculties.intuition import (
 from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotPolicy
 from noesis.domain.state import CognitiveEvent, CognitiveMetrics, CognitiveVerb, LineageTracker, NoesisState, PlanKind, PlanStep, OUTCOME_STATUS_VETOED
 from noesis.domain.verification import Assertion, FileContentReader, SnapshotPaths, VerificationSummary
+from noesis.usecases.direction_handoff import recorded_handoff
 from noesis.usecases.actuation.candidate_builder import DefaultActionCandidateBuilder
 from noesis.usecases.actuation.governed_actuator import ActionCandidateBuilder, GovernedActuator
 from noesis.usecases.snapshot_artifacts import SnapshotArtifactWriter
@@ -189,6 +192,7 @@ class EpisodeRequest:
     beliefs: tuple[str, ...]
     context: EpisodeContextPort
     using_label: str | None = None
+    direction_handoff: DirectionHandoff | None = None
 
     @property
     def episode_id(self) -> str:
@@ -663,7 +667,7 @@ class EpisodeRunner:
         intuition_result = self._run_intuition(request, state, observe_event.event_id)
         signals = tuple(request.beliefs) + intuition_result.signals
         _ = self._run_interpret(request, signals, caused_by=intuition_result.event_id)
-        plan, plan_event, direction_event_id = self._run_plan(
+        plan, plan_event, direction_event_id, handoff = self._run_plan(
             request,
             state,
             signals,
@@ -671,7 +675,7 @@ class EpisodeRunner:
             intuition_event_id=intuition_result.event_id,
         )
         return self._execute_from_plan(
-            request=request,
+            request=replace(request, direction_handoff=handoff),
             state=state,
             plan=plan,
             plan_anchor=plan_event.event_id,
@@ -687,7 +691,7 @@ class EpisodeRunner:
         intuition_result = self._run_intuition(request, state, observe_event.event_id)
         signals = tuple(request.beliefs) + intuition_result.signals
         _ = self._run_interpret(request, signals, caused_by=intuition_result.event_id)
-        plan, plan_event, direction_event_id = self._run_plan(
+        plan, plan_event, direction_event_id, handoff = self._run_plan(
             request,
             state,
             signals,
@@ -695,7 +699,7 @@ class EpisodeRunner:
             intuition_event_id=intuition_result.event_id,
         )
         return await self._execute_from_plan_async(
-            request=request,
+            request=replace(request, direction_handoff=handoff),
             state=state,
             plan=plan,
             plan_anchor=plan_event.event_id,
@@ -714,7 +718,7 @@ class EpisodeRunner:
         if anchor is None:
             raise ValueError("resume requires anchor metadata from checkpoint/resume lifecycle evidence")
         self._seed_lineage(context)
-        plan_anchor = self._validate_resume_anchor(context=context, anchor=anchor)
+        plan_anchor, prefix = self._validate_resume_anchor(context=context, anchor=anchor)
         state = self._deps.state_repository.init(request.context)
 
         plan_steps = list(plan) if plan is not None else list(state.plan.steps)
@@ -725,15 +729,22 @@ class EpisodeRunner:
             rationale=state.plan_rationale or "resumed from checkpoint",
             source="planner.resume",
         )
+        # References to the original plan are advisory. Execution still descends
+        # from run.resume and passes through the current governance gate.
+        handoff = recorded_handoff(prefix, context.episode_id)
+        if handoff and handoff.snapshot.plan != DirectionSnapshot.plan_steps(plan_steps):
+            handoff = None
         return self._execute_from_plan(
-            request=request,
+            request=replace(request, direction_handoff=handoff),
             state=state,
             plan=plan_steps,
             plan_anchor=plan_anchor,
             direction_event_id=None,
         )
 
-    def _validate_resume_anchor(self, *, context: EpisodeContextPort, anchor: ResumeAnchor) -> UUID:
+    def _validate_resume_anchor(
+        self, *, context: EpisodeContextPort, anchor: ResumeAnchor,
+    ) -> tuple[UUID, Sequence[Mapping[str, object]]]:
         if not anchor.checkpoint_id:
             raise ValueError("resume anchor requires checkpoint_id")
         if not anchor.state_hash:
@@ -790,7 +801,8 @@ class EpisodeRunner:
                 )
 
         try:
-            return UUID(anchor_event_id)
+            # Never use events appended after checkpoint creation as guidance.
+            return UUID(anchor_event_id), events[:anchor.event_offset] if anchor.event_offset else ()
         except ValueError as err:
             raise ValueError(f"resume anchor event id is not a valid UUID: {anchor_event_id}") from err
 
@@ -969,7 +981,7 @@ class EpisodeRunner:
         *,
         intuition: IntuitionAssessment | None = None,
         intuition_event_id: UUID | None = None,
-    ) -> tuple[list[PlanStep], CognitiveEvent, Optional[UUID]]:
+    ) -> tuple[list[PlanStep], CognitiveEvent, UUID | None, DirectionHandoff | None]:
         verb = CognitiveVerb.PLAN
         context = request.context
         self._hooks.before_phase(verb, context)
@@ -1003,6 +1015,12 @@ class EpisodeRunner:
             source="planner.minimal",
             updated_at=plan_updated_at,
         )
+        snapshot = None
+        if directive and directive.applied and directive.status is DirectiveStatus.APPLIED:
+            snapshot = DirectionSnapshot(
+                plan=DirectionSnapshot.plan_steps(plan),
+                assessment=intuition,
+            )
         plan_event = self._deps.event_bus.emit_plan(
             steps=plan,
             rationale=rationale,
@@ -1019,7 +1037,15 @@ class EpisodeRunner:
                 directive=directive,
                 caused_by=plan_anchor,
             )
-        return plan, plan_event, direction_event_id
+        handoff = None
+        if snapshot is not None and direction_event_id is not None:
+            handoff = DirectionHandoff(
+                snapshot=snapshot,
+                direction_event_id=direction_event_id,
+                plan_event_id=plan_anchor,
+                intuition_event_id=intuition_event_id,
+            )
+        return plan, plan_event, direction_event_id, handoff
 
     def _run_act(
         self,

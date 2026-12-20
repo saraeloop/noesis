@@ -125,8 +125,10 @@ jobs:
       - name: Check effective Python
         run: |
           uv run --locked --no-sync python -c 'import os, sys; print(sys.version); assert sys.version_info[:2] == tuple(map(int, os.environ["UV_PYTHON"].split(".")))'
+      - run: uv lock --check
       - run: uv run --locked ruff check noesis tests scripts
       - run: uv run --locked mypy
+      - run: uv run --locked lint-imports
 
   unit-tests:
     name: unit-tests (pytest)
@@ -162,6 +164,18 @@ jobs:
           uv run --locked --no-sync python -c 'import os, sys; print(sys.version); assert sys.version_info[:2] == tuple(map(int, os.environ["UV_PYTHON"].split(".")))'
       - run: uv run --locked --all-extras python -m pytest
         if: needs.determine-changes.outputs.contracts == 'true'
+
+      - name: Check Direction and resume against the installed wheel
+        if: needs.determine-changes.outputs.contracts == 'true'
+        run: |
+          target="$RUNNER_TEMP/direction"
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv venv --python "$UV_PYTHON" "$target"
+          uv pip install --python "$target/bin/python" "$RUNNER_TEMP"/dist/*.whl pytest
+          cp tests/direction/test_{handoff,handoff_resume,continuity}.py "$target/"
+          cd "$target"
+          bin/python -I -c 'import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ["UV_PYTHON"].split(".")))'
+          bin/python -I -m pytest -v test_handoff.py test_handoff_resume.py test_continuity.py
 
   # GitHub appends each matrix value to the job name. Preserve the exact
   # required status and fail if a matrix member failed or never ran.

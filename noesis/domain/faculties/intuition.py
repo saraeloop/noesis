@@ -114,7 +114,7 @@ class IntuitionEvent:
     risk_level: RiskLevel | None = None
     salience_signals: tuple[SalienceSignal, ...] = ()
     strategy_hints: tuple[StrategyHint, ...] = ()
-    tool_constraints: tuple[ToolConstraint, ...] = ()
+    tool_constraints: tuple[ToolConstraint, ...] | None = None
     scrutiny_level: ScrutinyLevel | None = None
 
     def __post_init__(self) -> None:
@@ -138,7 +138,12 @@ class IntuitionEvent:
             self.scrutiny_level = ScrutinyLevel(str(self.scrutiny_level))
         self.salience_signals = _coerce_enum_sequence(self.salience_signals, SalienceSignal)
         self.strategy_hints = _coerce_enum_sequence(self.strategy_hints, StrategyHint)
-        self.tool_constraints = _coerce_enum_sequence(self.tool_constraints, ToolConstraint)
+        if self.tool_constraints is None:
+            self.tool_constraints = _default_tool_constraints(self)
+        elif isinstance(self.tool_constraints, (list, tuple)):
+            self.tool_constraints = tuple(ToolConstraint(value) for value in self.tool_constraints)
+        else:
+            raise ValueError("tool_constraints must be a sequence of tool constraints")
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the intuition event for persistence."""
@@ -165,7 +170,7 @@ class IntuitionEvent:
             payload["salience_signals"] = [signal.value for signal in self.salience_signals]
         if self.strategy_hints:
             payload["strategy_hints"] = [hint.value for hint in self.strategy_hints]
-        if self.tool_constraints:
+        if self.tool_constraints is not None:
             payload["tool_constraints"] = [constraint.value for constraint in self.tool_constraints]
         if self.scrutiny_level is not None:
             payload["scrutiny_level"] = self.scrutiny_level.value
@@ -203,7 +208,7 @@ class IntuitionEvent:
             risk_level=_coerce_optional_enum(payload.get("risk_level"), RiskLevel),
             salience_signals=_coerce_enum_sequence(payload.get("salience_signals"), SalienceSignal),
             strategy_hints=_coerce_enum_sequence(payload.get("strategy_hints"), StrategyHint),
-            tool_constraints=_coerce_enum_sequence(payload.get("tool_constraints"), ToolConstraint),
+            tool_constraints=_read_constraints(payload),
             scrutiny_level=_coerce_optional_enum(payload.get("scrutiny_level"), ScrutinyLevel),
         )
 
@@ -326,9 +331,18 @@ class LLMIntuition(Intuition):
             risk_level=_coerce_optional_enum(payload.get("risk_level"), RiskLevel),
             salience_signals=_coerce_enum_sequence(payload.get("salience_signals"), SalienceSignal),
             strategy_hints=_coerce_enum_sequence(payload.get("strategy_hints"), StrategyHint),
-            tool_constraints=_coerce_enum_sequence(payload.get("tool_constraints"), ToolConstraint),
+            tool_constraints=_read_constraints(payload),
             scrutiny_level=_coerce_optional_enum(payload.get("scrutiny_level"), ScrutinyLevel),
         )
+
+
+def _read_constraints(payload: Mapping[str, Any]) -> tuple[ToolConstraint, ...] | None:
+    if "tool_constraints" not in payload:
+        return None
+    values = payload["tool_constraints"]
+    if not isinstance(values, (list, tuple)):
+        raise ValueError("tool_constraints must be an array")
+    return tuple(ToolConstraint(value) for value in values)
 
 
 def derive_intuition_assessment(event: IntuitionEvent) -> IntuitionAssessment:
@@ -338,12 +352,15 @@ def derive_intuition_assessment(event: IntuitionEvent) -> IntuitionAssessment:
     scrutiny_level = event.scrutiny_level or _default_scrutiny_level(event)
     salience_signals = event.salience_signals or _default_salience_signals(event)
     strategy_hints = event.strategy_hints or _default_strategy_hints(event)
-    tool_constraints = event.tool_constraints or _default_tool_constraints(event)
+    if event.tool_constraints is None:
+        raise ValueError("Intuition event has no resolved tool constraints")
+    if not all(isinstance(value, str) for value in event.evidence_ids):
+        raise ValueError("Intuition evidence IDs must be strings")
     return IntuitionAssessment(
         risk_level=risk_level,
-        salience_signals=salience_signals,
-        strategy_hints=strategy_hints,
-        tool_constraints=tool_constraints,
+        salience_signals=tuple(salience_signals),
+        strategy_hints=tuple(strategy_hints),
+        tool_constraints=tuple(event.tool_constraints),
         scrutiny_level=scrutiny_level,
         evidence_ids=tuple(event.evidence_ids),
     )
