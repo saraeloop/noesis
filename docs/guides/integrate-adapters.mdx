@@ -331,38 +331,40 @@ print(summary["metrics"]["success"])  # 1 (no exception raised)
 
 ## LangGraph integration
 
-Compiled LangGraph graphs expose `invoke()`, so you can pass them directly:
+Noēsis passes the task as a string by default. You can pass a compiled graph directly if it accepts a string. This graph expects a dictionary, so use the adapter's `input_mapper` to build its initial state.
+
+In a uv project, install the published package with its LangGraph extra.
+
+```bash
+uv add 'noesis-core[langgraph]'
+```
+
+Save this as `langgraph_demo.py`. The node runs locally without a model or API key.
 
 ```python
 import noesis as ns
 from langgraph.graph import StateGraph
+from noesis.adapters import LangGraphAdapter
 
 
-# Define your LangGraph
-def create_graph():
-    graph = StateGraph(dict)
-    
-    def process(state):
-        return {"result": state["task"].upper()}
-    
-    graph.add_node("process", process)
-    graph.set_entry_point("process")
-    graph.set_finish_point("process")
-    
-    return graph.compile()
+def process(state: dict[str, str]) -> dict[str, str]:
+    return {"result": state["task"].upper()}
 
 
-# Create the graph
-app = create_graph()
+graph = StateGraph(dict)
+graph.add_node("process", process)
+graph.set_entry_point("process")
+graph.set_finish_point("process")
 
-
-# Run through Noēsis
-episode_id = ns.solve(
-    "Process this request",
-    using=app,
-    intuition=True,
-)
+adapter = LangGraphAdapter(graph.compile(), input_mapper=lambda task: {"task": task})
+episode_id = ns.solve("Process this request", using=adapter, intuition=False)
+summary = ns.summary.read(episode_id)
+print(episode_id, summary["adapter_result"], summary["outcome"])
 ```
+
+Run `uv run python langgraph_demo.py`. Expect the episode ID followed by `success success_unverified`. The graph returns `{"result": "PROCESS THIS REQUEST"}`. The episode records a successful invocation without an independent workspace check. An episode ID alone can also identify a failed run.
+
+Use `uv run noesis artifacts verify <episode_id> --strict` to check the sealed files against their manifest. External effects require separate verification.
 
 If your graph returns awaitables, wrap it with `noesis.adapters.langgraph.LangGraphAdapter`. It resolves awaitables with `asyncio.run()` when no event loop is running (and raises if a loop is already running). It also supports an optional input mapper and may fall back to `__noesis_input_mapper__` if the wrapped graph provides one.
 

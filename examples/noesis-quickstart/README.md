@@ -5,15 +5,17 @@ These tutorials are the fastest way to see Noēsis *in practice*: each run becom
 ## Prerequisites
 - Python 3.11+
 - `uv`
-- `OPENAI_API_KEY` in your environment (or `.env`)
+- An OpenAI API key only for tutorials that call OpenAI.
 
 ## Setup
+From the repository root, install the published `noesis-core` package and tutorial dependencies.
+
 ```bash
-cd noesis-quickstart
-cp .env.example .env
-# edit .env and set OPENAI_API_KEY=...
+cd examples/noesis-quickstart
 uv sync
 ```
+
+For a local run without an API key, save the [LangGraph guide example](https://docs.noesis.systems/guides/integrate-adapters#langgraph-integration) as `langgraph_demo.py` in this directory and run `uv run python langgraph_demo.py`.
 
 ## Run any tutorial
 All tutorials are runnable modules:
@@ -62,7 +64,7 @@ What you’re looking at in `uv run noesis view <episode_id>`:
 
 ### 2) LangGraph Episode — cognition + artifacts
 - Goal: Run a LangGraph agent with Noēsis and capture cognitive artifacts.
-- Run (after the tutorial is populated):
+- This tutorial calls OpenAI and may incur charges. Set `OPENAI_API_KEY` in your environment before running it.
 ```bash
 uv run python -m tutorials.langgraph_episode
 ```

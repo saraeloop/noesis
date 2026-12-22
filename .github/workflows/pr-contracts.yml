@@ -9,6 +9,7 @@ on:
     paths:
       - "noesis/**"
       - "docs/**"
+      - "examples/noesis-quickstart/**"
       - "scripts/**"
       - "tests/**"
       - "pyproject.toml"
@@ -56,7 +57,7 @@ jobs:
           fi
 
           changed_files="$(git diff --name-only "${base_sha}" "${{ github.sha }}" || true)"
-          if echo "${changed_files}" | grep -Eq '^(noesis/|docs/|scripts/|tests/|pyproject\.toml$|uv\.lock$|RELEASE\.md$|ROADMAP\.md$|\.github/workflows/)'; then
+          if echo "${changed_files}" | grep -Eq '^(noesis/|docs/|examples/noesis-quickstart/|scripts/|tests/|pyproject\.toml$|uv\.lock$|RELEASE\.md$|ROADMAP\.md$|\.github/workflows/)'; then
             echo "contracts=true" >> "$GITHUB_OUTPUT"
           else
             echo "contracts=false" >> "$GITHUB_OUTPUT"
@@ -176,6 +177,22 @@ jobs:
           cd "$target"
           bin/python -I -c 'import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ["UV_PYTHON"].split(".")))'
           bin/python -I -m pytest -v test_handoff.py test_handoff_resume.py test_continuity.py
+
+      - name: Exercise the LangGraph guide with PyPI and the candidate wheel
+        if: needs.determine-changes.outputs.contracts == 'true'
+        run: |
+          cp -R examples/noesis-quickstart "$RUNNER_TEMP/quickstart"
+          cd "$RUNNER_TEMP/quickstart"
+          check="$GITHUB_WORKSPACE/tests/integration/check_langgraph.py"
+          uv sync --python "$UV_PYTHON" --no-editable
+          .venv/bin/python -I "$check" -v
+
+          wheel=("$RUNNER_TEMP"/dist/*.whl)
+          uv venv --python "$UV_PYTHON" "$RUNNER_TEMP/langgraph"
+          python_bin="$RUNNER_TEMP/langgraph/bin/python"
+          uv pip install --python "$python_bin" "${wheel[0]}[langgraph]"
+          uv pip check --python "$python_bin"
+          "$python_bin" -I "$check" -v
 
   # GitHub appends each matrix value to the job name. Preserve the exact
   # required status and fail if a matrix member failed or never ran.
