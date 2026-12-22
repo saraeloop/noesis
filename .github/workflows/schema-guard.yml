@@ -15,6 +15,9 @@ on:
       - ".github/workflows/schema-guard.yml"
       - "docs/app/reference/schema-index.mdx"
 
+permissions:
+  contents: read
+
 jobs:
   guard:
     runs-on: ubuntu-latest

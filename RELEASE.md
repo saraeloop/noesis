@@ -2,18 +2,18 @@
 
 ## Owner activation
 
-This pipeline is inactive until the repository owner approves the configuration. PRs rehearse the candidate with read-only permissions. The tag, PyPI and GitHub release jobs cannot start from a PR.
+Protected main runs the qualified release workflow automatically after activation. PRs rehearse the candidate with read-only permissions. The tag, PyPI and GitHub release jobs cannot start from a PR.
 
-1. Keep squash-only merges into protected `main`. Set the squash title to the **PR title** and use an empty body or the reviewed PR description. Require `Conventional PR title`, the current engineering checks and the candidate rehearsal. Require an independent approving review and restrict bypasses. Review changes to workflows and release scripts as privileged changes.
-2. Protect `v*` tags against updates and deletion. Allow the release workflow to create new tags. Set default Actions permissions to read-only. Only the tag and GitHub release jobs request contents write.
+1. Keep squash-only merges into protected `main`. Set the squash title to the **PR title** and use an empty body or the reviewed PR description. Require `Conventional PR title`, the current engineering checks and the candidate rehearsal. Retain independent adversarial review before merge. Use required CI checks with zero mandatory human approvals so a sole maintainer can merge. Restrict bypasses. Review changes to workflows and release scripts as privileged changes.
+2. Protect `v*` and `noesis-core-v*` tags against updates and deletion. Allow the release workflow to create new tags. Set default Actions permissions to read-only. Only the tag and GitHub release jobs request contents write.
 3. Check the PyPI Trusted Publisher for `noesis-core` against owner `saraeloop`, repository `noesis`, workflow `publish-pypi.yml`, environment `pypi`. Keep environment deployment restricted to the branch `main`, with no tag patterns. Remove the environment's per-deployment reviewer only after approval. No PyPI API token is required.
-4. After approval, set repository variable `NOESIS_AUTO_RELEASE` to `enabled` before merging the release PR. Alternatively enable it after merge and run **Qualified release** once on the verified main revision. Future pushes to main run automatically. Unset the variable to stop new reservations. Cancel any in-flight run separately.
+4. Set `NOESIS_BOOTSTRAP_TREE` to the approved release PR head's Git tree ID and `NOESIS_AUTO_RELEASE` to `qualified-v1`. This value keeps the older workflow disabled. The initial squash merge must have the exact reviewed tree and select 1.1.0. A differing tree needs a fresh rehearsal and owner approval before updating the bootstrap variable. Later versions use the reachable release history without another approval. Unset the activation variable to stop new reservations. Cancel in-flight runs separately.
 
 ## Policy
 
 Use a Conventional Commit PR title. The merged subject drives Python Semantic Release. `fix:` increments patch, `feat:` increments minor, and `!` before the colon or a preserved `BREAKING CHANGE:` footer increments major. Use `!` for breaking squashes. Documentation, maintenance, tests and other accepted types produce no bump by default. Inner commit subjects in the squash body do not drive the decision. The highest bump since the preceding release wins.
 
-The release version comes from the immutable `vX.Y.Z` tag on the qualified main commit. Hatch VCS calculates package metadata and the runtime reads the installed version. Fetch full history and tags for local development builds. No release commit is written back to main. Before the first reachable stable tag, the development base `1.1.0.dev0` selects `1.1.0` explicitly. The build uses the selected version before the tag exists, then rebuilds from the sdist without an override. No runtime dependency is added for releasing.
+The release version comes from the immutable `vX.Y.Z` tag on the qualified main commit. Hatch VCS calculates package metadata and the runtime reads the installed version. Fetch full history and tags for local development builds. No release commit is written back to main. Before the first reachable stable tag, the development base `1.1.0.dev0` selects `1.1.0` explicitly. The candidate comes from a clean archive of the qualified commit. Before publishing, a separate job rebuilds the actual tag without a version override and requires identical distribution hashes. No runtime dependency is added for releasing.
 
 ## Qualification and recovery
 

@@ -1,5 +1,6 @@
 """Exercise the public console script from a temporary workspace without a model."""
 
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,32 @@ class CLICompatibility(unittest.TestCase):
             self.assertIn("--json", self.cli(command, "--help"))
         self.assertEqual(self.cli("solve", "flow.py", "quiet", "--no-intuition", "-q"), "")
         self.assertEqual(self.cli("show", self.cli("list", "-q").strip(), "-q"), "")
+
+    def test_new_is_an_experimental_placeholder(self):
+        for kind in ("flow", "policy"):
+            result = json.loads(self.cli("new", kind, "starter", "-j"))
+            self.assertEqual(result["status"], "todo")
+            self.assertEqual(result["kind"], kind)
+            self.assertEqual(result["name"], "starter")
+        self.assertEqual(self.cli("new", "flow", "starter", "-q"), "")
+        self.assertFalse(list(self.root.rglob("*starter*")))
+        self.cli("new", "unknown", "starter", status=2)
+
+    def test_migrate_optional_codemod(self):
+        source = self.root / "legacy.py"
+        old = "from noesis.state.store import EpisodeStore\n"
+        source.write_text(old)
+        self.assertIn("--dry-run", self.cli("migrate", "--help"))
+        if find_spec("libcst") is None:
+            self.assertIn("noesis-core[migrate]", self.cli("migrate", source.name, status=1))
+            self.assertEqual(source.read_text(), old)
+            return
+        preview = json.loads(self.cli("migrate", "--dry-run", source.name, "-j"))
+        self.assertEqual(preview["changed_files"], 1)
+        self.assertEqual(source.read_text(), old)
+        self.assertEqual(json.loads(self.cli("migrate", source.name, "--json")), preview)
+        self.assertEqual(source.read_text(), "from noesis.episode import EpisodeIndex\n")
+        self.assertEqual(json.loads(self.cli("migrate", source.name, "-j"))["changed_files"], 0)
 
     def test_modern_envelopes(self):
         eid = json.loads(self.cli("solve", "flow.py", "test", "--no-intuition", "-j"))["episode_id"]

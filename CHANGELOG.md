@@ -11,7 +11,7 @@ For releases after 1.1.0, see the generated changelog attached to each [GitHub r
 
 ### Upgrading
 - Install `noesis-core==1.1.0` with Python 3.11+. The default episode directory moves from `runs/` to `.noesis/episodes/`. Set `governance_mode="enforce"` for enforcement. A terminal enforced veto has no act event.
-- Keep `list` and `show` for the original JSON array and summary formats. Use `ps` and `view` for process filtering and evidence inspection. The restored `solve` command delegates to the existing Python API. Review other flags and JSON envelopes before upgrading. The legacy `new` and `migrate` commands are absent.
+- Keep `list` and `show` for the original JSON array and summary formats. Use `ps` and `view` for process filtering and evidence inspection. The restored `solve` command delegates to the existing Python API. Review other flags and JSON envelopes before upgrading. The optional `migrate` codemod supports preview and in-place updates with `noesis-core[migrate]`. The experimental `new` placeholder continues to report scaffolding status without creating files.
 - The host must serialize resumes, authenticate reviewers and protect decisions. Subprocess targets are authorization metadata. There is no sandbox or crash-safe exactly-once guarantee.
 
 ### Runtime history
