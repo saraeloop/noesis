@@ -10,7 +10,16 @@ readme = { file = "README.md", content-type = "text/markdown" }
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 authors = [{ name = "Sara Loera" }]
-keywords = ["agents", "ai", "intuition", "reasoning", "langgraph", "crewai"]
+keywords = [
+  "ai-agents",
+  "agentic-ai",
+  "cognitive-architecture",
+  "agent-governance",
+  "human-in-the-loop",
+  "execution-evidence",
+  "agent-runtime",
+  "reasoning",
+]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Programming Language :: Python :: 3",
