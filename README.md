@@ -19,6 +19,9 @@
 
 When an agent stops, did a policy block the action, did a tool fail, or did the agent finish its work? With governance enabled, the Noēsis Python runtime checks the plan before execution and links the decision to the outcome. Inspect the trace in Python or replay saved runs from the terminal.
 
+> [!NOTE]
+> Noēsis is under active, research-driven development. Its architecture, public APIs, and integrations continue to evolve. Releases follow Semantic Versioning and are automatically published to PyPI after passing engineering verification. Experimental capabilities and known limitations are explicitly documented.
+
 ## Quickstart
 
 Install **`noesis-core`**, import **`noesis`**, and run the **`noesis`** CLI. This local demo uses Python 3.11+ and needs **no model or API key**.
@@ -26,10 +29,10 @@ Install **`noesis-core`**, import **`noesis`**, and run the **`noesis`** CLI. Th
 In a uv project, run the command below. Starting in an empty directory? Run `uv init --bare` first.
 
 ```bash
-uv add noesis-core==1.1.0
+uv add noesis-core
 ```
 
-Prefer pip? Use `pip install noesis-core==1.1.0` and omit `uv run` from the commands below.
+Prefer pip? Use `pip install noesis-core` and omit `uv run` from the commands below.
 
 Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
 
