@@ -2,6 +2,9 @@
 # Read-only with respect to Git. Python Semantic Release writes the changelog
 # only in the disposable runner checkout. It never pushes or creates tags.
 set -euo pipefail
+# The workflow redirects this script's stdout to GITHUB_OUTPUT. Prevent
+# semantic-release --print from also writing the current version on a no-op.
+unset GITHUB_OUTPUT
 previous=$(git tag --merged HEAD --list 'v[1-9]*' --sort=-version:refname | head -1)
 if [[ -z "$previous" ]]; then
   # The archived 1.0.0 line is outside main's ancestry.
@@ -22,5 +25,12 @@ fi
 [[ "$version" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]
 awk -v tag="v$version" '/^## / { if (found) exit; found=($2 == tag); next } found { print }' CHANGELOG.md > NOTES.md
 grep -q '[^[:space:]]' NOTES.md
-printf '\n## Install\n\n```bash\nuv add noesis-core==%s\n```\n' "$version" >> NOTES.md
+cat >> NOTES.md <<'EOF'
+
+## Install
+
+```bash
+uv add noesis-core
+```
+EOF
 printf 'version=%s\nprevious=%s\n' "$version" "$previous"
