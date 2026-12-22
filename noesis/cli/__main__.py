@@ -392,6 +392,8 @@ _COMPAT_COMMANDS = {
     "list": "List recent episodes (ps with 1.0 output).",
     "show": "Show an episode summary (1.0 output).",
     "solve": "Run an episode using an adapter or flow.",
+    "new": "Report experimental scaffolding status (1.0 compatibility).",
+    "migrate": "Rewrite deprecated Python imports with the optional migrate extra.",
 }
 
 
@@ -414,7 +416,7 @@ def _compat_command(typer_ctx: typer.Context) -> None:
 
     parent = typer_ctx.parent.params if typer_ctx.parent else {}
     args.json = args.json or parent.get("json_output", False)
-    args.quiet = args.quiet or parent.get("quiet", False)
+    args.quiet = getattr(args, "quiet", False) or parent.get("quiet", False)
     options = GlobalOptions(
         compact=args.compact or parent.get("compact"),
         verbose=args.verbose or parent.get("verbose", False),

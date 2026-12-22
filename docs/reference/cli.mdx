@@ -53,7 +53,10 @@ Most commands accept:
 | `noesis show ID -j` | Raw episode summary, including metrics. | `noesis view ID -j` returns a dashboard. Add `--fail-on-invalid` to check evidence. |
 | `noesis solve ./flow.py "Review" --no-intuition -j` | Runs a trusted local flow via `ns.solve` and returns an object containing `episode_id`. | Use [Python](/reference/python-api) to pass an in-memory graph. |
 
-Only load trusted adapters. A Python file or import path runs code on the host. Use `noesis solve --help` for policy, seed, tags, stdin and workspace options. The quiet form of `show` and `solve` suppresses output. Use `-j` for scripts. Check flags when moving from the old CLI. The experimental `new` scaffolder and the old `migrate` codemod are absent from this entry point. `migrate-layout` handles storage only.
+Only load trusted adapters. A Python file or import path runs code on the host. Use `noesis solve --help` for policy, seed, tags, stdin and workspace options. The quiet form of `show` and `solve` suppresses output. Use `-j` for scripts. Check flags when moving from the old CLI. Two other 1.0.0 commands retain their original behavior.
+
+- `noesis new flow NAME` and `noesis new policy NAME` are experimental placeholders. With `--json` they report `status: todo`. Neither creates a scaffold.
+- `noesis migrate` rewrites deprecated Python imports. Install `uv add 'noesis-core[migrate]'` or `pip install 'noesis-core[migrate]'` first. Preview with `noesis migrate PATH --dry-run -j`, then run `noesis migrate PATH` to edit files. Omitting PATH selects the current directory. Exit 1 indicates an error and exit 2 indicates skipped items or remaining work. `migrate-layout` handles storage only.
 
 ## Core workflows
 

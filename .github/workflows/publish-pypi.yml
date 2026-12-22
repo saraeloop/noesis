@@ -72,7 +72,10 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" uv build
+          # Never package files modified by an earlier check or a generated report.
+          mkdir "$RUNNER_TEMP/release-source"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$RUNNER_TEMP/release-source"
+          SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" uv build "$RUNNER_TEMP/release-source" --out-dir "$PWD/dist"
           if [[ -f dist/.gitignore ]]; then mv dist/.gitignore "$RUNNER_TEMP/uv-ignore"; fi
           python scripts/check_release.py inspect "$VERSION"
           uvx --from twine==7.0.0 twine check --strict dist/*
@@ -86,7 +89,10 @@ jobs:
             uv pip check --python "$target/bin/python"
             bash scripts/release_smoke.sh "$target" "$VERSION"
             "$target/bin/python" -I tests/integration/test_public_approval.py -v
-            uv pip install --python "$target/bin/python" pytest
+            wheel=(dist/*.whl)
+            uv pip install --python "$target/bin/python" "${wheel[0]}[migrate]" pytest
+            "$target/bin/python" -I -c 'import libcst'
+            "$target/bin/python" -I tests/integration/test_cli_compat.py -v CLICompatibility.test_migrate_optional_codemod
             cp tests/direction/test_{handoff,handoff_resume,continuity}.py "$target/"
             (cd "$target" && bin/python -I -m pytest -v test_*.py)
           done
@@ -103,7 +109,7 @@ jobs:
           if-no-files-found: error
 
       - name: Stage only missing files, rejecting conflicting or yanked releases
-        if: github.event_name != 'pull_request' && vars.NOESIS_AUTO_RELEASE == 'enabled' && steps.plan.outputs.version != ''
+        if: github.event_name != 'pull_request' && vars.NOESIS_AUTO_RELEASE == 'qualified-v1' && steps.plan.outputs.version != ''
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         id: reconcile
@@ -121,7 +127,7 @@ jobs:
   reserve:
     needs: candidate
     if: |
-      vars.NOESIS_AUTO_RELEASE == 'enabled' && github.repository == 'saraeloop/noesis' &&
+      vars.NOESIS_AUTO_RELEASE == 'qualified-v1' && github.repository == 'saraeloop/noesis' &&
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.ref_protected &&
       needs.candidate.outputs.artifact != ''
     runs-on: ubuntu-24.04
@@ -134,6 +140,7 @@ jobs:
       VERSION: ${{ needs.candidate.outputs.version }}
       PREVIOUS: ${{ needs.candidate.outputs.previous }}
       COUNT: ${{ needs.candidate.outputs.count }}
+      BOOTSTRAP_TREE: ${{ vars.NOESIS_BOOTSTRAP_TREE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,6 +157,10 @@ jobs:
           (cd dist && sha256sum --check --strict ../SHA256SUMS)
           [[ "$COUNT" =~ ^[012]$ ]]
           [[ "$VERSION" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]
+          if [[ -z "$PREVIOUS" || "$VERSION" = 1.1.0 ]]; then
+            test "$VERSION" = 1.1.0
+            test "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$BOOTSTRAP_TREE"
+          fi
           tag="v$VERSION"
           if git show-ref --quiet --verify "refs/tags/$tag"; then
             test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA"
@@ -166,9 +177,39 @@ jobs:
             git push origin "refs/tags/$tag"
           fi
 
+  tagged-build:
+    needs: [candidate, reserve]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.reserve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ needs.reserve.outputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/qualified
+          digest-mismatch: error
+      - name: Rebuild the exact tagged commit using Hatch VCS without an override
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git describe --tags --exact-match --match 'v[1-9]*')" = "v$VERSION"
+          python -m pip install uv==0.9.8
+          uv build
+          (cd dist && sha256sum --check --strict "$RUNNER_TEMP/qualified/SHA256SUMS")
+
   publish:
-    needs: reserve
-    if: needs.reserve.result == 'success' && needs.reserve.outputs.pending != ''
+    needs: [reserve, tagged-build]
+    if: needs.tagged-build.result == 'success' && needs.reserve.result == 'success' && needs.reserve.outputs.pending != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
@@ -188,9 +229,9 @@ jobs:
           attestations: true
 
   verify:
-    needs: [candidate, reserve, publish]
+    needs: [candidate, reserve, tagged-build, publish]
     if: |
-      always() && !cancelled() && needs.reserve.result == 'success' &&
+      always() && !cancelled() && needs.tagged-build.result == 'success' && needs.reserve.result == 'success' &&
       (needs.publish.result == 'success' || (needs.publish.result == 'skipped' && needs.reserve.outputs.pending == ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -223,7 +264,11 @@ jobs:
           uv pip check --python "$RUNNER_TEMP/uv/bin/python"
           for tool in pip uv; do
             bash scripts/release_smoke.sh "$RUNNER_TEMP/$tool" "$VERSION"
+            "$RUNNER_TEMP/$tool/bin/python" -I tests/integration/test_public_approval.py -v
           done
+          "$RUNNER_TEMP/pip/bin/pip" install --no-cache-dir "noesis-core[migrate]==$VERSION"
+          "$RUNNER_TEMP/pip/bin/python" -I -c 'import libcst'
+          "$RUNNER_TEMP/pip/bin/python" -I tests/integration/test_cli_compat.py -v CLICompatibility.test_migrate_optional_codemod
 
   release:
     needs: [candidate, verify]
