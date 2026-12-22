@@ -3,9 +3,9 @@ name: PR Contracts
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
   push:
-    branches:
-      - "**"
+    branches-ignore: [main]
     paths:
       - "noesis/**"
       - "docs/**"
@@ -20,7 +20,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   determine-changes:
@@ -40,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_REF" == refs/heads/main ]]; then
             echo "contracts=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -173,6 +172,7 @@ jobs:
           uv venv --python "$UV_PYTHON" "$target"
           uv pip install --python "$target/bin/python" "$RUNNER_TEMP"/dist/*.whl pytest
           cp tests/direction/test_{handoff,handoff_resume,continuity}.py "$target/"
+          "$target/bin/python" -I tests/integration/test_cli_compat.py -v
           cd "$target"
           bin/python -I -c 'import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ["UV_PYTHON"].split(".")))'
           bin/python -I -m pytest -v test_handoff.py test_handoff_resume.py test_continuity.py
@@ -292,23 +292,7 @@ jobs:
       - name: Inspect wheel and source distribution
         if: needs.determine-changes.outputs.contracts == 'true'
         run: |
-          uv run --locked python - <<'PY'
-          from pathlib import Path
-          import subprocess, tarfile, zipfile
-
-          tracked = set(subprocess.check_output(["git", "ls-files"], text=True).splitlines())
-          (wheel,) = Path("dist").glob("*.whl")
-          (source,) = Path("dist").glob("*.tar.gz")
-          with zipfile.ZipFile(wheel) as archive:
-              assert archive.testzip() is None
-              files = {name for name in archive.namelist() if ".dist-info/" not in name}
-              assert files and all(name.startswith("noesis/") for name in files)
-          with tarfile.open(source) as archive:
-              sources = {m.name.split("/", 1)[1] for m in archive if m.isfile()} - {"PKG-INFO"}
-          assert files <= sources <= tracked, (files - sources, sources - tracked)
-          assert not any(name.startswith(("internals/", "internals-docs/", ".codex/")) for name in sources)
-          print(f"Checked {len(files)} packaged files and {len(sources)} tracked source entries")
-          PY
+          uv run --locked python -c 'from scripts.check_release import inspect; inspect()'
 
       - name: Exercise public approval against the installed wheel
         if: needs.determine-changes.outputs.contracts == 'true'
@@ -323,7 +307,7 @@ jobs:
           cd "$RUNNER_TEMP"
           bin="$RUNNER_TEMP/approval/bin"
           uv pip check --python "$bin/python"
-          "$bin/python" -I -c 'from importlib.metadata import version; assert version("noesis-core") == "1.1.0.dev0"'
+          "$bin/python" -I -c 'from importlib.metadata import version; import noesis; assert noesis.__version__ == "v" + version("noesis-core")'
           episode=$("$bin/python" -I -c 'import noesis as ns; print(ns.run("Inspect local artifacts", intuition=False))')
           "$bin/noesis" view "$episode" --fail-on-invalid --json | jq -e '.dashboard.validation_issues == []'
           "$bin/noesis" artifacts verify "$episode" --strict --json | jq -e '.status == "ok"'

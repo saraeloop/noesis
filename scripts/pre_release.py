@@ -52,8 +52,14 @@ CHECKS: List[Check] = [
     ),
     Check(
         name="docs-build",
-        command=["pnpm", "run", "build"],
-        description="Build docs site to catch broken links and compilation issues.",
+        command=["mintlify", "validate"],
+        description="Validate and build the Mintlify documentation.",
+        cwd="docs",
+    ),
+    Check(
+        name="docs-links",
+        command=["mintlify", "broken-links"],
+        description="Validate Mintlify documentation links.",
         cwd="docs",
     ),
     Check(

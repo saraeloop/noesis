@@ -1,81 +1,37 @@
-# Noēsis Release Readiness Checklist v1.1+
+# Releasing noesis-core
 
-> **Note:** This checklist is aspirational for post–v1.0.0 releases.  
-> For the first GA release, use `internal_docs/release/v1.0.0-release-checklist.md`.  
-> v1.1+ is where we turn on the “big guns”: SBOMs, OTLP/telemetry hardening, policy audits, and the fancy TUI/UX around the CLI.
+## Owner activation
 
-This checklist turns the stability guidelines into a repeatable public release ritual.  
-Start from a clean branch, confirm the freeze window is active, and target a tagged semantic version.
+This pipeline is inactive until the repository owner approves the configuration. PRs rehearse the candidate with read-only permissions. The tag, PyPI and GitHub release jobs cannot start from a PR.
 
-**Legend**
-- `[Manual]` requires a human to execute or confirm.
-- `[CI]` runs automatically; ensure the pipeline signal is green.
+1. Keep squash-only merges into protected `main`. Set the squash title to the **PR title** and use an empty body or the reviewed PR description. Require `Conventional PR title`, the current engineering checks and the candidate rehearsal. Require an independent approving review and restrict bypasses. Review changes to workflows and release scripts as privileged changes.
+2. Protect `v*` tags against updates and deletion. Allow the release workflow to create new tags. Set default Actions permissions to read-only. Only the tag and GitHub release jobs request contents write.
+3. Check the PyPI Trusted Publisher for `noesis-core` against owner `saraeloop`, repository `noesis`, workflow `publish-pypi.yml`, environment `pypi`. Keep environment deployment restricted to the branch `main`, with no tag patterns. Remove the environment's per-deployment reviewer only after approval. No PyPI API token is required.
+4. After approval, set repository variable `NOESIS_AUTO_RELEASE` to `enabled` before merging the release PR. Alternatively enable it after merge and run **Qualified release** once on the verified main revision. Future pushes to main run automatically. Unset the variable to stop new reservations. Cancel any in-flight run separately.
 
-## 0. Freeze window administration
+## Policy
 
-- [Manual] Announce the **release** freeze window (≥ 3 weeks before GA for major/minor releases) and pin it in `RELEASE.md` + `#announcements`.
-- [Manual] Apply GitHub labels `freeze-candidate` / `post-1.0` and move deferred work into the 1.1 board.
-- [CI] Confirm the schema-diff guard (post-freeze blocker) is enabled and green for the current default branch.
+Use a Conventional Commit PR title. The merged subject drives Python Semantic Release. `fix:` increments patch, `feat:` increments minor, and `!` before the colon or a preserved `BREAKING CHANGE:` footer increments major. Use `!` for breaking squashes. Documentation, maintenance, tests and other accepted types produce no bump by default. Inner commit subjects in the squash body do not drive the decision. The highest bump since the preceding release wins.
 
-## 1. Freeze public interfaces
+The release version comes from the immutable `vX.Y.Z` tag on the qualified main commit. Hatch VCS calculates package metadata and the runtime reads the installed version. Fetch full history and tags for local development builds. No release commit is written back to main. Before the first reachable stable tag, the development base `1.1.0.dev0` selects `1.1.0` explicitly. The build uses the selected version before the tag exists, then rebuilds from the sdist without an override. No runtime dependency is added for releasing.
 
-- [Manual] Update `CHANGELOG.md` with highlights and migration notes; link the version matrix excerpt.
-- [Manual] Bump `noesis.__version__`, `SUMMARY_SCHEMA_VERSION`, and any state schema constants.
-- [Manual] Verify no deprecated shims are importable without `NOESIS_LEGACY_SHIMS=1`; remove stragglers.
-- [Manual] Confirm exported modules match the documented API surface (CLI, adapters, helpers).
-- [Manual] Run `uv run scripts/validate_exports.py --strict` to diff `__all__` vs. docs; commit results.
-- [Manual] Lock schema and policy version tuples in `noesis/trace/schema/__init__.py` and `noesis/domain/faculties/versioning.py`.
-- [CI] Ensure the release freeze guard rejects backwards-incompatible schema bumps once the freeze starts.
+## Qualification and recovery
 
-## 2. Validate runtime durability
+The main workflow runs PR Contracts at the same SHA without path skips. A release candidate must pass schema checks, deterministic replay, documentation validation, pre-release checks, distribution inspection, strict metadata validation, clean CLI and approval tests, and installed guidance tests. These checks require no model or experimental result.
 
-- [Manual] Run `uv run python -m pytest` (or your standard runner) and confirm all suites pass.
-- [Manual] Execute two representative episodes (minimal + external adapter) and archive `events.jsonl` + summaries.
-- [Manual] Run `noesis artifacts verify <episode_dir>` for each archived run and confirm manifest integrity.
-- [Manual] Run `noesis diagnostics --replay tests/fixtures/demo_run` and confirm metrics match the golden tolerance.  
-  _Planned for v1.1+; implement the replay CLI before enforcing this step._
-- [Manual] Terminate a governed run mid-flight (SIGINT) and verify `summary.status="aborted"` with valid `phase_ms`.
-- [Manual] Run a governed episode (`PlannerMode=governed`) and confirm veto propagation through governance → direction → insight logs.
+The workflow serializes main runs. Pending runs may coalesce. A stale untagged revision cannot reserve a new version. An annotated tag binds the revision and both SHA-256 digests. A tag alone is a reservation. Only the isolated PyPI job receives OIDC permission. It downloads the missing distributions by immutable Actions artifact ID and never checks out source. PyPI rejection fails the run. The workflow checks public metadata and downloaded bytes, installs the exact version with pip and uv, then creates the GitHub release with its changelog, notes, distributions and checksums. It never triggers on release tags or pushes a release commit.
 
-## 3. Configuration and CLI checks
+- Before reservation, correct a failed check through a reviewed PR. If main advanced, let the newer run evaluate all changes since the last release.
+- After reservation, **rerun all jobs at the same SHA** to reconcile a partial upload. Existing PyPI files must match, including their filenames and hashes. Only absent files are sent. A complete matching upload proceeds directly to verification. An incomplete previous GitHub release blocks the next reservation.
+- A hash conflict, unexpected file, yank, changed tag or mismatched rebuild requires investigation. Never force a tag, overwrite a file, or skip an index error. If an interrupted GitHub upload left a draft, check the draft and its assets before resuming. A public package may exist even if post-upload verification failed.
 
-- [Manual] Execute `noesis diagnostics` and clear any warnings before proceeding.
-- [Manual] Flip `PlannerMode` via `NOESIS_PLANNER` and `ns.set(planner_mode=...)`; ensure direction/governance phases appear or disappear appropriately.
-- [Manual] Validate CLI ergonomics on bash and zsh: quoted `--port` specs, `noesis view`, `noesis migrate`, `python -m noesis`.
-- [Manual] Install extras: `pip install .[migrate]`, `pip install .[ui]` and confirm clean imports plus dependency lists.
-- [Manual] Regenerate and spot-check shell completions (`noesis completion bash/zsh`).
-- [CI] Confirm the `cli-smoke` job runs every CLI command with `--help` and is green.
+## Historical provenance
 
-## 4. Learning and policy safeguards
+The original `v1.0.0` tag predates packaging and viewer corrections. The [archival source](https://github.com/saraeloop/noesis/tree/noesis-core-v1.0.0) for [PyPI 1.0.0](https://pypi.org/project/noesis-core/1.0.0/) is `8d604e57bbc9335f49c62b39b8b481969b70cadf`. The [historical workflow run](https://github.com/saraeloop/noesis/actions/runs/50515911261) used the following SHA-256 hashes.
 
-- [Manual] Inspect `learn_home` for applied policy updates; ensure every proposal has a reversible handle with a signed diff.
-- [Manual] Audit direction policies for confidence thresholds, veto behavior, and experimental toggles.
-- [Manual] Confirm `policy_aliases` are up to date, documented, and covered by tests.
-- [Manual] Re-run `pytest tests/learning/test_policy_proposals.py` after any governance change.
-- [Manual] Execute `noesis learn audit` to surface orphaned or un-reverted proposals.
-- [Manual] Compare `policy_score` trends across recent benchmark runs (target ≥ 10 % improvement or ≤ 5 % regression).
+```text
+762f0b433d4afa4bc3229a509256f8291f5f5bfe7a7fbc93a27fb0104225409e  noesis_core-1.0.0-py3-none-any.whl
+7a245ac79faaf126ea9e40fc66b45bbe610dff3961696d8b0e04f1719112090c  noesis_core-1.0.0.tar.gz
+```
 
-## 5. Operational readiness
-
-- [Manual] Build signed artifacts: `uv build --sign --metadata release.yaml`; archive hashes.  
-  _Signing/metadata flow can land in v1.1+; for earlier releases, a plain `uv build` is acceptable._
-- [Manual] Generate SBOM and attestations (`scripts/generate_sbom.sh` → `dist/noesis-vX.Y.Z-sbom.json`).  
-  _SBOM script may be introduced in v1.1+; treat this as a future requirement until the script exists._
-- [Manual] Create a clean virtual environment, install `dist/noesis-*.whl` with `pip install --no-deps`, and confirm import fidelity.
-- [Manual] Smoke-test CLI (`noesis run "Hello"`, `noesis view last`) inside the clean environment.
-- [Manual] Set `NOESIS_OTLP_URL` to a mock endpoint and ensure telemetry gracefully falls back or succeeds.  
-  _Telemetry/OTLP integration is a v1.1+ goal; skip or stub until available._
-- [Manual] Update deployment playbooks, dashboards, and monitoring integrations with the new version.
-
-## 6. Finalise release artefacts
-
-- [Manual] Tag the release: `git tag -s vX.Y.Z -m "Noēsis vX.Y.Z"` and push with signatures.
-- [Manual] Draft the GitHub release; attach wheels, SBOM, hashes, and the changelog excerpt.
-- [Manual] Paste the runtime × schema × policy version matrix table into the release notes.
-- [Manual] Announce support timelines and upgrade guidance (Docs site, X, internal Slack) with a `noesis migrate` cheat sheet.
-
-## Optional automation
-
-- [Manual] Run `uv run scripts/pre_release.py --check-all` if available; this helper aggregates lint, tests, docs, link checks, and version assertions into a single ✅ / ❌ summary.
-
-I'm keeping this checklist under version control and revise it whenever the platform gains new capabilities or operational requirements. That way every public release follows the same transparent playbook.
+Consumers needing reproducibility should pin a published version and commit their own lockfile. Package qualification makes no claim about cognitive performance.

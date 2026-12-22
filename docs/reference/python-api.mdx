@@ -10,12 +10,12 @@ import noesis as ns
 ```
 
 <Note>
-This reference tracks `main`. For workspace verification, processes, or checkpoint and resume, follow [Run from source](/quickstart#run-from-source). The 1.0.0 release has a smaller API.
+Use `noesis-core==1.1.0` for workspace verification, processes, checkpoints and resume. Version 1.0.0 has a smaller API.
 </Note>
 
 ## Module index
 
-Use the top-level functions below for most applications. These development modules also support integrations and inspection.
+Use the top-level functions below for most applications. These modules also support integrations and inspection.
 
 | Purpose | Modules |
 | --- | --- |
@@ -588,7 +588,7 @@ If the matching executor is not configured, `ns.governed_act(...)` raises `Value
 
 ### Prepared subprocess approval
 
-Development builds expose `from noesis import approvals`. This path uses the current session and the same [lifecycle](#run-lifecycle-apis) and sealing code as ordinary runs.
+Version 1.1.0 exposes `from noesis import approvals`. This path uses the current session and the same [lifecycle](#run-lifecycle-apis) and sealing code as ordinary runs.
 
 | Call | Contract |
 | --- | --- |
