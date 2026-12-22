@@ -137,7 +137,8 @@ def build_langgraph_app(agent: PlanActAgent) -> Any:
     def plan_node(state: dict[str, Any]) -> dict[str, Any]:
         task = str(state.get("task", ""))
         out = agent.plan(task)
-        return {"plan": out.plan, "risk_notes": out.risk_notes, "raw_plan": out.raw_text}
+        # StateGraph(dict) replaces the entire state after each node.
+        return {"task": task, "plan": out.plan, "risk_notes": out.risk_notes, "raw_plan": out.raw_text}
 
     def act_node(state: dict[str, Any]) -> dict[str, Any]:
         task = str(state.get("task", ""))

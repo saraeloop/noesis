@@ -11,15 +11,23 @@ This tutorial runs a LangGraph plan→act agent under Noesis and captures the co
 ## What you'll build
 
 - A LangGraph-backed cognitive run (observe → plan → act → reflect → learn)
-- Workspace verification (`verify`) and immutable artifacts
+- Workspace verification (`verify`) and a manifest of sealed files
 - A clean episode you can inspect with `noesis view`
 
-## Prerequisites
+## Setup
 
-- Python 3.11+ and uv. From a [source checkout](/quickstart#run-from-source), run `cd examples/noesis-quickstart`. The tutorial project uses the local runtime.
-- OpenAI API key (for the planner/actor)
+Use Python 3.11+ and uv. From the repository root, install the tutorial dependencies and the published `noesis-core` distribution. You can also copy the quickstart directory to a standalone workspace.
 
-## Run the tutorial
+```bash
+cd examples/noesis-quickstart
+uv sync
+```
+
+For a local run without a provider, save the [LangGraph example](/guides/integrate-adapters#langgraph-integration) as `langgraph_demo.py` in this directory. Run `uv run python langgraph_demo.py` with the dependencies you just installed.
+
+## Run the model-backed tutorial
+
+The planner and actor call OpenAI and may incur charges. Set `OPENAI_API_KEY` in your environment before running this command.
 
 ```bash
 uv run python -m tutorials.langgraph_episode
