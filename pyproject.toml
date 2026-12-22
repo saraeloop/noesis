@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling>=1.21.0"]
+requires = ["hatchling==1.33.0", "hatch-vcs==0.5.0", "setuptools-scm==10.3.4"]
 build-backend = "hatchling.build"
 
 [project]
 name = "noesis-core"
-version = "1.1.0.dev0"
+dynamic = ["version"]
 description = "Noēsis is a lightweight cognitive control layer for agent workflows."
 readme = { file = "README.md", content-type = "text/markdown" }
 license = { file = "LICENSE" }
@@ -77,9 +77,30 @@ Homepage = "https://github.com/saraeloop/noesis"
 Repository = "https://github.com/saraeloop/noesis"
 Documentation = "https://deepwiki.com/saraeloop/noesis"
 
-# Control build contents 
+# Only release tags on the main lineage supply package versions. The historical
+# 1.0.0 tags live on separate lines. Bootstrap the first release from this base.
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "1.1.0.dev0"
+
+[tool.hatch.version.raw-options]
+git_describe_command = "git describe --dirty --tags --long --match v[1-9]*"
+
+[tool.semantic_release]
+tag_format = "v{version}"
+commit_parser = "conventional"
+
+[tool.semantic_release.commit_parser_options]
+patch_tags = ["fix"]
+minor_tags = ["feat"]
+parse_squash_commits = false
+
+[tool.semantic_release.changelog]
+mode = "init"
+
+# Control build contents
 [tool.hatch.build]
-exclude = ["tests", "tests/**", "examples", "examples/**"]
+exclude = ["tests", "tests/**", "examples", "examples/**", "docs/internal/**", "noesis-tui/**"]
 # Include only the package and selected top-level files
 include = [
   "noesis/**",

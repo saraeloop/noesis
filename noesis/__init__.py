@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version as _package_version
 from pathlib import Path
 from typing import Any, Dict, Optional
 from warnings import warn
@@ -31,7 +32,10 @@ from .verification import (
 )
 
 # Package metadata
-__version__ = "v1.1.0.dev0"
+try:
+    __version__ = "v" + _package_version("noesis-core")
+except PackageNotFoundError:  # Source tree without installed distribution metadata.
+    __version__ = "v0+unknown"
 __schema_version__ = SUMMARY_SCHEMA_VERSION
 
 # Submodule aliases (public)

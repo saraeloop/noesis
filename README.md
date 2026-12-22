@@ -26,10 +26,10 @@ Install **`noesis-core`**, import **`noesis`**, and run the **`noesis`** CLI. Th
 In a uv project, run the command below. Starting in an empty directory? Run `uv init --bare` first.
 
 ```bash
-uv add noesis-core
+uv add noesis-core==1.1.0
 ```
 
-Prefer pip? Use `pip install noesis-core` and omit `uv run` from the commands below.
+Prefer pip? Use `pip install noesis-core==1.1.0` and omit `uv run` from the commands below.
 
 Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
 
@@ -37,8 +37,7 @@ Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in polic
 import noesis as ns
 
 ns.set(planner_mode="meta")
-if "governance_mode" in ns.get():  # Development builds configure governance separately.
-    ns.set(governance_mode="enforce", governance_pause_on_veto=False)
+ns.set(governance_mode="enforce", governance_pause_on_veto=False)
 episode_id = ns.run("Review a synthetic incident report marked DANGER", intuition=False)
 print(episode_id)
 ```
@@ -52,45 +51,32 @@ uv run noesis view "$episode" --fail-on-invalid
 uv run noesis artifacts verify "$episode" --strict
 ```
 
-**Expect a veto and a successful integrity check.** The published 1.0.0 timeline includes these rows, with timing columns omitted.
+**Expect a veto and a successful integrity check.** In 1.1.0 the enforced veto ends the episode before any `act` event. Look for a governance decision with `enforced=true`, a vetoed termination and a vetoed `final.json`. Strict viewing checks event structure and execution consistency. Manifest verification compares stored files to a local inventory. The host must protect that inventory.
 
-```text
-governance governance.rules     veto · rules.veto.danger · Task flagged as dangerous
-direction  governance.rules     blocked · veto · governance:veto
-act        adapter:core.minimal blocked · adapter:core.minimal · rules.veto.danger
-terminate  system               Task flagged as dangerous
-```
-
-The 1.0.0 trace contains **one `act` event and zero executed actions**. The event records a blocked attempt. The verifier reports `ok` because the files match their manifest, even though the task was vetoed.
-
-In the **1.1.0.dev0 development build**, an enforced veto ends the episode before any `act` event. Look for a governance decision with `enforced=true`, a vetoed termination and a vetoed `final.json`. Strict viewing checks event structure and execution consistency. Manifest verification compares stored files to a local inventory. The host must protect that inventory.
-
-> In 1.0.0, the viewer labels the intuition setting as `planner_mode`. The header shows `off` because the example disables intuition. The Governance section shows which rule ran.
+> Upgrading from 1.0.0? The older trace recorded a blocked attempt as one `act` event. Both versions execute zero actions in this example.
 
 ## How it works
 
 Noēsis groups the evidence for one run into an **episode**. `ns.run()` uses the built-in workflow. To run your own graph, pass it to `ns.solve()` through `using=`.
 
-The 1.0.0 demo uses **meta** mode. In development builds, set `governance_mode="enforce"` to block vetoed actions. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
+The demo uses **meta** mode. Set `governance_mode="enforce"` to block vetoed actions. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
 
 ```mermaid
 flowchart TD
     A["Your agent / graph / workflow"] --> B["Noēsis runtime"]
     B --> C["events.jsonl<br/>summary.json<br/>state.json<br/>manifest.json"]
-    B -.->|main| F["final.json"]
+    B -.->|1.1.0| F["final.json"]
     B --> H["Governed side effects"]
-    B -.->|main| I["Interrupt / checkpoint / resume"]
+    B -.->|1.1.0| I["Interrupt / checkpoint / resume"]
 ```
 
-The dotted arrows mark features on the development branch (`main`). The 1.0.0 veto example writes the four core files plus `learn.jsonl` under `runs/$episode/`.
+Version 1.1.0 stores episodes in `.noesis/episodes/<episode_id>/` by default. Terminal runs include `final.json`. Paused runs keep a checkpoint until continuation.
 
-| Question | Evidence in 1.0.0 |
+| Question | Evidence in 1.1.0 |
 | --- | --- |
-| Which rule intervened? | In `events.jsonl`, follow `caused_by` from the blocked action through the direction event to `rules.veto.danger`. |
+| Which rule intervened? | Find `rules.veto.danger` in the governance decision in `events.jsonl`. |
 | What was executed? | In `state.json`, `outcomes.actions` is empty and `outcomes.status` is `vetoed`. |
-| What did the metrics count? | In `summary.json`, `metrics.act_count` is `1` and `metrics.success` is `false`. |
-| What change did the runtime propose? | `learn.jsonl` records a threshold adjustment and the evidence behind it. |
-| Do the saved files match the run’s manifest? | `manifest.json` lists the other four files, their sizes, and their SHA-256 digests. |
+| Do the saved files match the run’s manifest? | `manifest.json` lists files, sizes and SHA-256 digests. |
 
 ### Evaluating a policy
 
@@ -111,21 +97,12 @@ import noesis as ns
 
 episode = sys.argv[1]
 events = list(ns.events.read(episode))
-by_id = {event["id"]: event for event in events if event.get("id")}
 (decision,) = [event for event in events if event["phase"] == "governance"]
 assert decision["payload"]["rule_id"] == "rules.veto.danger"
 assert decision["payload"]["decision"] == "veto"
 acts = [event for event in events if event["phase"] == "act"]
-if "governance_mode" in ns.get():
-    assert decision["payload"]["enforced"] and not acts
-    root = Path(ns.paths(episode)["dir"])
-else:
-    (act,) = acts
-    direction = by_id[act["caused_by"]]
-    assert direction["phase"] == "direction"
-    assert by_id[direction["caused_by"]] == decision
-    assert act["payload"]["outcome"] == "blocked"
-    root = Path("runs") / episode
+assert decision["payload"]["enforced"] and not acts
+root = Path(ns.paths(episode)["dir"])
 
 state = json.loads((root / "state.json").read_text())
 assert state["outcomes"]["status"] == "vetoed"
@@ -145,8 +122,8 @@ For **replay**, `noesis diagnostics replay` compares two saved episode directori
 | Goal | Start here |
 | --- | --- |
 | Explore the 1.0.0 release | [Demo](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/examples/demo.py) · [Planner modes and governance](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/docs/app/guides/governance/page.mdx) · [CLI reference](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/docs/app/reference/cli/page.mdx) |
-| Integrate a workflow on `main` | [Adapters](https://docs.noesis.systems/guides/integrate-adapters) · [Human approval](https://docs.noesis.systems/guides/human-in-the-loop) · [Examples](examples/README.md) |
-| Design an evaluation on `main` | [Event reference](https://docs.noesis.systems/reference/events) · [Artifacts](https://docs.noesis.systems/explanation/artifacts) · [Determinism and replay](https://docs.noesis.systems/explanation/determinism) |
+| Integrate a workflow on 1.1.0 | [Adapters](https://docs.noesis.systems/guides/integrate-adapters) · [Human approval](https://docs.noesis.systems/guides/human-in-the-loop) · [Examples](examples/README.md) |
+| Design an evaluation on 1.1.0 | [Event reference](https://docs.noesis.systems/reference/events) · [Artifacts](https://docs.noesis.systems/explanation/artifacts) · [Determinism and replay](https://docs.noesis.systems/explanation/determinism) |
 
 ## Contributing and support
 

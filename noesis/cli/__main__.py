@@ -366,6 +366,8 @@ def _build_events_envelope(
 @app.callback(invoke_without_command=True)
 def home(
     typer_ctx: typer.Context,
+    compact: bool = typer.Option(False, "--compact", hidden=True),
+    debug: bool = typer.Option(False, "--debug", hidden=True),
     verbose: bool = typer.Option(False, "--verbose", help="Verbose output"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -382,6 +384,74 @@ def home(
     # Only show detailed home when explicitly requested via --full
     show_details = bool(full)
     _render_home(renderer, ctx, show_details=show_details, prompt_for_details=False)
+
+
+# These commands have their own 1.0 argument and output contracts. Let the
+# existing parsers handle their flags, including help, without re-parsing tasks.
+_COMPAT_COMMANDS = {
+    "list": "List recent episodes (ps with 1.0 output).",
+    "show": "Show an episode summary (1.0 output).",
+    "solve": "Run an episode using an adapter or flow.",
+}
+
+
+def _compat_command(typer_ctx: typer.Context) -> None:
+    from argparse import RawTextHelpFormatter
+
+    from noesis.cli.errors import EXIT_ERROR, EXIT_USAGE, EXIT_VETO
+    from noesis.cli.parser import build_command_parser
+    from noesis.cli.registry import COMMANDS
+    from noesis.exceptions import NoesisVeto
+
+    name = typer_ctx.info_name
+    parser = build_command_parser(name, RawTextHelpFormatter)
+    if parser is None:
+        raise typer.Exit(code=EXIT_USAGE)
+    try:
+        args = parser.parse_args(typer_ctx.args)
+    except SystemExit as exc:
+        raise typer.Exit(code=int(exc.code or 0)) from exc
+
+    parent = typer_ctx.parent.params if typer_ctx.parent else {}
+    args.json = args.json or parent.get("json_output", False)
+    args.quiet = args.quiet or parent.get("quiet", False)
+    options = GlobalOptions(
+        compact=args.compact or parent.get("compact"),
+        verbose=args.verbose or parent.get("verbose", False),
+        debug=args.debug or parent.get("debug", False),
+        json=args.json,
+        quiet=args.quiet,
+        force_rich=args.force_rich or parent.get("force_rich", False),
+    )
+    options.normalize()
+    try:
+        ctx = build_context(options, port_specs=[*(parent.get("port") or []), *args.port])
+        renderer = _select_renderer(
+            ctx, json_output=options.json, quiet=options.quiet, force_rich=options.force_rich,
+        )
+        with ctx.ns.session_provider().use(ctx.session):
+            code = COMMANDS[name].run(args, ctx, renderer)
+    except NoesisVeto as exc:
+        typer.echo(exc.advice or "Vetoed by policy", err=True)
+        raise typer.Exit(code=EXIT_VETO) from exc
+    except Exception as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=EXIT_USAGE if isinstance(exc, ValueError) else EXIT_ERROR) from exc
+    if code:
+        raise typer.Exit(code=code)
+
+
+for _name, _description in _COMPAT_COMMANDS.items():
+    app.command(
+        _name,
+        help=_description,
+        context_settings={
+            "allow_extra_args": True,
+            "ignore_unknown_options": True,
+            "allow_interspersed_args": False,
+            "help_option_names": [],
+        },
+    )(_compat_command)
 
 
 @app.command()
@@ -932,6 +1002,14 @@ def help(
 
     options = GlobalOptions()
     ctx = build_context(options, port_specs=[])
+    if command in _COMPAT_COMMANDS:
+        from argparse import RawTextHelpFormatter
+        from noesis.cli.parser import build_command_parser
+
+        parser = build_command_parser(command, RawTextHelpFormatter)
+        if parser is not None:
+            parser.print_help()
+            return
     if command:
         # Build a minimal help text without invoking Click directly.
         group = get_typer_command(app)

@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+For releases after 1.1.0, see the generated changelog attached to each [GitHub release](https://github.com/saraeloop/noesis/releases).
+
+## v1.1.0
+
+### Changes since the PyPI 1.0.0 distribution
+- Review one prepared subprocess, bind approval to its episode and invocation, and revalidate authorization before dispatch. Checkpoints validate saved state on resume (#252).
+- Opt-in graph mappers receive immutable `DirectionSnapshot` guidance with typed steps and causal lineage. Resume restores recorded guidance when evidence is sufficient. Governance remains independent (#255).
+- Event schema 1.4.0 records mapper offers in `x-direction-handoff`. An offer does not establish consumption or improved behavior. Historical sparse evidence can leave guidance unavailable.
+
+### Upgrading
+- Install `noesis-core==1.1.0` with Python 3.11+. The default episode directory moves from `runs/` to `.noesis/episodes/`. Set `governance_mode="enforce"` for enforcement. A terminal enforced veto has no act event.
+- Keep `list` and `show` for the original JSON array and summary formats. Use `ps` and `view` for process filtering and evidence inspection. The restored `solve` command delegates to the existing Python API. Review other flags and JSON envelopes before upgrading. The legacy `new` and `migrate` commands are absent.
+- The host must serialize resumes, authenticate reviewers and protect decisions. Subprocess targets are authorization metadata. There is no sandbox or crash-safe exactly-once guarantee.
+
+### Runtime history
 - Internal: Core orchestration split into `_run_minimal_episode` and `_run_adapter_episode` with shared finalization and runner-port wiring for determinism (behavior and artifacts unchanged).
 - Use-case ports added (`noesis/usecases/ports.py`) and `EpisodeRunner` refactored to depend on ports; import-linter contracts now enforce `usecases` isolation from adapters/CLI (ADR-006).
 - ADR-008: Action candidates and pre-act gating for governed actuation, with deterministic candidate lineage.
@@ -10,8 +24,7 @@
 - Sealing contract: `ns.governed_act` terminal finalization now writes `final.json` before `manifest.json`; if manifest writing fails, `final.json` is rolled back.
 - Tool-contract runtime bridge (ADR-016 PR-4 scope): non-subprocess prepared protocols now fail with `UnsupportedToolProtocolError` before draft persistence or lifecycle resume mutation (`run.resume`), preserving subprocess-only continuation semantics.
 
-## v1.1.0 – 2025-12-08
-### Added
+### Prompt provenance and replay (2025-12-08 development milestone)
 - Prompt provenance v1.1 (ADR-005): schema-governed `prompts.jsonl` (`$schema_name: prompt`, `$schema_version: 1.1.0`), fixtures, and schema guard.
 - PromptRecorder modes: `full`, `hash_only`, `redacted` with deterministic hashing, redaction, tags, templates, and variables; manifest integration and leakage guards.
 - Multi-phase prompt coverage: interpret (intuition), plan (direction.planner), governance (governance.pre_act), reflect (reflect), with tag threading and optional event linkage.
@@ -19,7 +32,7 @@
 
 ### Notes
 - Prompt provenance remains experimental and opt-in; adapters/UI and per-field PII policies are out of scope.
-- Vetoed golden + CI replay gate, real LLM example, and threading/ownership tests remain on the roadmap.
+- CI checks deterministic replay against golden traces, including a veto.
 
 ## v1.0.0 – 2025-11-21
 ### Highlights

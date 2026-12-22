@@ -65,20 +65,21 @@ PYTHON
 
 ## Inspect artifacts
 
-The 1.0.0 release writes this example to `runs/$EP_ID/` by default.
+Version 1.1.0 writes this example to `.noesis/episodes/$EP_ID/` by default. Version 1.0.0 uses `runs/$EP_ID/`.
 
 | File | Contents |
 | --- | --- |
 | `events.jsonl` | Recorded phases, decisions, and actions |
 | `state.json` | Plan and outcomes |
 | `summary.json` | Metrics and run metadata |
+| `final.json` | Terminal result in 1.1.0 |
 | `manifest.json` | File sizes and hashes |
 
-Use `uv run noesis list` to find recent episodes on 1.0.0.
+Use `uv run noesis ps --limit 5` to find recent episodes on 1.1.0.
 
 ## Run from source
 
-The [Python API](/reference/python-api) and [CLI reference](/reference/cli) track the development branch. For tutorials that use `final.json`, `noesis ps`, or checkpoint and resume, start from the repository instead of the PyPI example.
+The [Python API](/reference/python-api) and [CLI reference](/reference/cli) cover version 1.1.0. To try changes after that release, run from the repository.
 
 ```bash
 git clone https://github.com/saraeloop/noesis.git

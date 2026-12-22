@@ -1,6 +1,6 @@
 ---
 title: "CLI reference"
-description: "Command reference for the Noēsis CLI on the development branch."
+description: "Command reference for the Noēsis CLI in version 1.1.0."
 ---
 
 Install [`noesis-core`](/quickstart) with `uv add noesis-core` or `pip install noesis-core`. The command is `noesis`. In a uv project, prefix CLI commands with `uv run`.
@@ -11,7 +11,7 @@ uv run noesis --help
 ```
 
 <Note>
-This reference tracks [the development branch](/quickstart#run-from-source). PyPI 1.0.0 includes `noesis list`, `noesis show`, and `noesis solve`. On `main`, use `noesis ps` to list runs and `noesis view` to inspect them.
+Version 1.1.0 keeps `list`, `show` and `solve` for 1.0.0 scripts. No removal date is planned. Prefer `ps` and `view` for the newer JSON envelopes.
 </Note>
 
 ## Global options
@@ -44,6 +44,16 @@ Most commands accept:
 | `noesis browse` | Open interactive TUI browser |
 | `noesis migrate-layout` | Migrate legacy on-disk layout |
 | `noesis help` | Show help (or help for one command) |
+
+## Compatibility with 1.0.0
+
+| Command | Compatibility behavior | Modern interface |
+| --- | --- | --- |
+| `noesis list --limit 5 -j` | JSON array of recent runs. Use `-q` for IDs or `--strict-manifest` to check manifest status. | `noesis ps --limit 5 -j` returns an object with an `episodes` array and supports process filtering. |
+| `noesis show ID -j` | Raw episode summary, including metrics. | `noesis view ID -j` returns a dashboard. Add `--fail-on-invalid` to check evidence. |
+| `noesis solve ./flow.py "Review" --no-intuition -j` | Runs a trusted local flow via `ns.solve` and returns an object containing `episode_id`. | Use [Python](/reference/python-api) to pass an in-memory graph. |
+
+Only load trusted adapters. A Python file or import path runs code on the host. Use `noesis solve --help` for policy, seed, tags, stdin and workspace options. The quiet form of `show` and `solve` suppresses output. Use `-j` for scripts. Check flags when moving from the old CLI. The experimental `new` scaffolder and the old `migrate` codemod are absent from this entry point. `migrate-layout` handles storage only.
 
 ## Core workflows
 

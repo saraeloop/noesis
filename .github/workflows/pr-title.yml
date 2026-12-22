@@ -1,0 +1,16 @@
+name: Pull request title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions: {}
+jobs:
+  title:
+    name: Conventional PR title
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the squash subject
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|test|chore|refactor|ci|build|style|perf)(\([[:alnum:]_./-]+\))?(!)?: [^[:space:]].*$'
+          [[ "$TITLE" =~ $pattern ]] || { echo "::error::Use type(scope): description or type(scope)!: breaking change"; exit 1; }
