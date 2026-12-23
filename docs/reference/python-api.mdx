@@ -29,6 +29,13 @@ Use the top-level functions below for most applications. These modules also supp
 
 ## Core functions
 
+The ID returned by `run`, `solve`, `solve_async` or `resume_run` identifies
+an episode. A paused run can lack a summary. An adapter exception can produce
+a failed episode and still return an ID. Inspect `ns.events.read(episode_id)`
+for checkpoints, governance decisions, actions and termination. For a closed
+episode, compare `final.json` with the adapter result and verification in
+`ns.summary.read(episode_id)`. Check external effects independently.
+
 ### ns.run()
 
 Execute a baseline episode using the current session.
@@ -155,7 +162,8 @@ Use these APIs for approval gates and same-run continuation.
 
 Simple mental model:
 
-- `interrupt` and `checkpoint` pause a run with audit evidence.
+- `interrupt` records an interruption. It cannot stop a worker or a running child.
+- `checkpoint` records a pause and anchors the state needed for continuation.
 - `resume` emits lifecycle evidence only (`run.resume`).
 - `resume_run` emits `run.resume` on entry to continuation. A prepared tool that lacks valid authority at entry stays paused without a resume event.
 
@@ -200,10 +208,16 @@ episode_id = ns.resume_run(
 
 ### Continue a paused run
 
+Serialize decisions and resumes for the same episode across all callers.
+[Check uncertain dispatches](/guides/human-in-the-loop#recover-from-uncertain-dispatch)
+before retrying. Continuation is synchronous. A matching adapter must return
+a concrete result, even if the original run used `solve_async`.
+
 Use the IDs from an **existing paused run**. A completed call to `solve` may
-already have sealed the episode. For manual intervention, call `ns.interrupt`
-while the run is still active, then pass the returned event ID as `caused_by`
-to `ns.checkpoint`. A policy pause may already have created a checkpoint.
+already have sealed the episode. A policy pause may already have created a
+checkpoint. For manual intervention, first coordinate a stop with the worker.
+On an unsealed run, pass the event ID returned by `ns.interrupt` as
+`caused_by` to `ns.checkpoint`.
 
 ```python
 import noesis as ns
@@ -215,7 +229,7 @@ def continue_reviewed_run(episode_id, checkpoint_id, *, using=None):
 
 Pass the original adapter for a non-minimal checkpoint. Choose `ns.resume`
 only for an evidence-only transition. Calling it before `ns.resume_run`
-can leave the run in the wrong lifecycle state. Continuation uses the same
+can produce two resume events for one continuation. Continuation uses the same
 episode ID and resumes after planning by default.
 
 ### Diagnose a rejected checkpoint
