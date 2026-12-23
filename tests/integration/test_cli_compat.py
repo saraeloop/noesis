@@ -3,6 +3,7 @@
 from importlib.util import find_spec
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sysconfig
@@ -77,6 +78,25 @@ class CLICompatibility(unittest.TestCase):
             self.assertIn("--json", self.cli(command, "--help"))
         self.assertEqual(self.cli("solve", "flow.py", "quiet", "--no-intuition", "-q"), "")
         self.assertEqual(self.cli("show", self.cli("list", "-q").strip(), "-q"), "")
+
+    def test_help_examples_run_on_a_clean_install(self):
+        from noesis.cli.content.help import build_help_screen
+
+        banner = self.cli()
+        help_text = self.cli("help")
+        examples = [line.strip()[2:] for line in help_text.splitlines() if line.strip().startswith("$ ")]
+        self.assertEqual(examples, list(build_help_screen("test").examples))
+        self.assertEqual(examples[0], 'noesis run "Draft release notes"')
+        self.assertIn(examples[0], banner)
+        for text in (banner, help_text, self.cli("--help")):
+            self.assertNotRegex(text, r"\bnew\b|solve react")
+        for example in examples:
+            with self.subTest(example=example):
+                program, *args = shlex.split(example)
+                self.assertEqual(program, "noesis")
+                self.cli(*args)
+        rows = json.loads(self.cli("ps", "--json"))["episodes"]
+        self.assertEqual([row["task"] for row in rows], ["Draft release notes"])
 
     def test_new_is_an_experimental_placeholder(self):
         for kind in ("flow", "policy"):

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from ..registry import REGISTRY, get_specs_by_group
+from ..registry import HELP_COMMANDS, QUICK_START, get_specs_by_group
 
 
 @dataclass(frozen=True)
@@ -123,7 +123,7 @@ def build_home_screen(
     # Build next actions based on state
     next_actions: list[NextAction] = []
     if last_episode_info and last_episode_info.status == "VETOED":
-        # Vetoed episode - suggest explain, view, rerun
+        # Show evidence for the veto without suggesting another dispatch.
         next_actions = [
             NextAction(
                 command=f"noesis explain {last_episode_info.episode_id}",
@@ -134,8 +134,8 @@ def build_home_screen(
                 description="timeline + KPIs",
             ),
             NextAction(
-                command=f"noesis rerun {last_episode_info.episode_id} --audit",
-                description="safe re-run (audit mode)",
+                command=f"noesis events {last_episode_info.episode_id}",
+                description="inspect recorded events",
             ),
         ]
     elif last_episode_id:
@@ -145,8 +145,8 @@ def build_home_screen(
                 description="inspect the last episode",
             ),
             NextAction(
-                command="noesis run \"your task\"",
-                description="start a new episode",
+                command=QUICK_START,
+                description="start a local episode",
             ),
             NextAction(
                 command="noesis browse",
@@ -156,8 +156,8 @@ def build_home_screen(
     else:
         next_actions = [
             NextAction(
-                command="noesis run \"your task\"",
-                description="start a new episode",
+                command=QUICK_START,
+                description="start a local episode",
             ),
             NextAction(
                 command="noesis browse",
@@ -176,18 +176,9 @@ def build_home_screen(
         footer_hint = "noesis help"
 
     # Legacy quick start (for backward compat with old renderers)
-    quick_start_names = ["ps", "view"]
     quick_start = tuple(
-        QuickStartItem(
-            command=(
-                REGISTRY[name].meta.examples[0]
-                if REGISTRY[name].meta.examples
-                else f"noesis {name}"
-            ),
-            description=REGISTRY[name].meta.one_liner,
-        )
-        for name in quick_start_names
-        if name in REGISTRY
+        QuickStartItem(command=meta.examples[0], description=meta.one_liner)
+        for meta in (HELP_COMMANDS["run"], HELP_COMMANDS["ps"])
     )
 
     # Observe group (show_on_home only)
