@@ -106,13 +106,29 @@ def legacy_process_roots(
     root: Path,
     processes_dir: Path,
 ) -> tuple[Path, ...]:
+    # A store can be configured as W, W/.noesis or W/.noesis/episodes.
+    # All three must discover the same pre-migration process histories.
+    physical_root = root.resolve()
+    configured = runs_dir.expanduser().absolute()
+    stores = [configured.resolve()]
+    if root.name == ".noesis":
+        stores.extend((physical_root.parent, physical_root / "episodes"))
+        # Keep the caller-visible parent of a linked .noesis as well as
+        # its physical parent. The link may be inside the workspace.
+        named_root = configured.parent if configured.name == "episodes" else configured
+        if named_root.name == ".noesis" and named_root.resolve() == physical_root:
+            stores.append(named_root.parent)
+        if (workspace / ".noesis").resolve() == physical_root:
+            stores.append(workspace)
     candidates = [
-        runs_dir.expanduser().resolve() / "processes",
-        runs_dir.expanduser().resolve() / "runs" / "processes",
         workspace.expanduser().resolve() / "runs" / "processes",
-        root / "runs" / "processes",
+        physical_root / "runs" / "processes",
     ]
-    return _dedupe_paths(path for path in candidates if _is_legacy_root(path, root, processes_dir))
+    for store in _dedupe_paths(stores):
+        candidates.extend((store / "processes", store / "runs" / "processes"))
+    canonical = processes_dir.resolve()
+    resolved = (path.resolve() for path in candidates if path.is_dir())
+    return _dedupe_paths(path for path in resolved if path not in (physical_root, canonical))
 
 
 def find_episode_dir(episode_id: str, paths: NoesisPaths) -> Path | None:

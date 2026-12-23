@@ -123,7 +123,8 @@ Behavior (`noesis/infrastructure/layout_migration.py`):
 
 - Legacy episode roots considered (when they exist and are not the canonical episodes dir): `runs_dir`, `runs_dir/runs`, `{workspace}/runs`, `{root}/runs`, `{root.parent}/.noesis/runs`
 - Copies only directories whose names start with `ep_`
-- Copies process `*.json` files from legacy process dirs
+- Copies validated flat process records from legacy process directories. Stop all writers first.
+- Leaves nested records and disposable indexes in place. Check `warnings` for incomplete records, conflicting histories or nested IDs that were skipped.
 - Skips a target that already exists
 - Writes `.noesis/MIGRATED_FROM.json` (or `{layout.root}/MIGRATED_FROM.json`)
 

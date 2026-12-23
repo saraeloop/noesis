@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 import json
 import logging
+import stat
 
 from noesis.domain.process import PROCESS_SCHEMA_VERSION, Process, ProcessKind
 from noesis.interfaces.process import ProcessRegistryPort
@@ -80,21 +81,58 @@ def _validate_record(process_id: str, payload: dict[str, object]) -> None:
         raise ValueError(f"invalid process record: {process_id}")
 
 
+def _has_nested_directory(root: Path, process_id: str) -> bool:
+    try:
+        info = (root / process_id).lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISDIR(info.st_mode):
+        return True
+    # A valid flat ID may itself end in .json or .lock.
+    if stat.S_ISREG(info.st_mode) and process_id.endswith((".json", ".lock")):
+        return False
+    raise ValueError(f"unsafe process directory: {process_id}")
+
+
+def _compatible_successor(current: Process, source: Process) -> bool:
+    """A retained legacy copy can be older than the canonical record."""
+    if (
+        current.created_at != source.created_at
+        or current.process_name != source.process_name
+        or current.kind != source.kind
+    ):
+        return False
+    if current.run_index >= source.next_run_index:
+        return True
+    if current.run_index != source.run_index or current.next_run_index < source.next_run_index:
+        return False
+    # Heartbeat, reservation and completion can all keep the same run index.
+    if current.active_run_id == source.active_run_id:
+        return current.status == source.status and current.last_run_outcome == source.last_run_outcome
+    return (
+        source.active_run_id is not None
+        and current.active_run_id is None
+        and current.status in ("idle", "error")
+    )
+
+
 @dataclass(slots=True)
 class FileProcessRegistry(ProcessRegistryPort):
     """Store process records as JSON files plus a lightweight index."""
 
     root: Path
     now: Callable[[], datetime] = _utc_now
+    legacy_roots: tuple[Path, ...] = field(default=(), kw_only=True)
 
-    def __post_init__(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-
-    def get(self, process_id: str) -> Process | None:
+    @staticmethod
+    def _read(path: Path, process_id: str) -> Process | None:
         try:
-            raw = self._process_path(process_id).read_text(encoding="utf-8")
+            info = path.lstat()
         except FileNotFoundError:
             return None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"unsafe process record: {process_id}")
+        raw = path.read_text(encoding="utf-8")
         try:
             payload = json.loads(raw, object_pairs_hook=_unique_fields)
         except RecursionError as exc:
@@ -108,20 +146,65 @@ class FileProcessRegistry(ProcessRegistryPort):
             raise ValueError(f"missing timezone for process: {process_id}")
         return process
 
+    @classmethod
+    def _read_root(cls, root: Path, process_id: str) -> Process | None:
+        flat = cls._read(root / f"{process_id}.json", process_id)
+        if not _has_nested_directory(root, process_id):
+            return flat
+        nested = cls._read(root / process_id / "process.json", process_id)
+        if nested is None or (flat is not None and flat != nested):
+            raise ValueError(f"incomplete or conflicting nested process record: {process_id}")
+        return nested
+
+    def get(self, process_id: str) -> Process | None:
+        self._process_path(process_id)
+        return self._reconcile(process_id, self._read_root(self.root, process_id))
+
+    def _reconcile(self, process_id: str, canonical: Process | None) -> Process | None:
+        # Establish one unambiguous source before considering a successor.
+        # A high canonical counter cannot explain two competing histories.
+        source = None
+        for root in self.legacy_roots:
+            legacy = self._read_root(root, process_id)
+            if legacy is None:
+                continue
+            if source is not None and legacy != source:
+                raise ValueError(f"conflicting legacy process records: {process_id}")
+            source = legacy
+        if canonical is None:
+            return source
+        if source is not None and not _compatible_successor(canonical, source):
+            raise ValueError(f"conflicting legacy process record: {process_id}")
+        return canonical
+
     def get_by_name(self, process_name: str) -> Process | None:
         # Match the original sorted rebuild, even for duplicate labels.
         return next((p for p in reversed(self.list()) if p.process_name == process_name), None)
 
     def list(self) -> Sequence[Process]:
+        return self._list_from((self.root, *self.legacy_roots))
+
+    def _list_from(self, roots: tuple[Path, ...]) -> Sequence[Process]:
         # An interrupted index publication can leave valid but incomplete JSON.
         # Discover records directly and never repair the cache on a read.
-        processes = []
-        for path in sorted(self.root.glob("*.json")):
-            if path.name == INDEX_FILE_NAME or not path.is_file():
+        ids: set[str] = set()
+        for root in roots:
+            if not root.is_dir():
                 continue
+            for path in root.iterdir():
+                try:
+                    mode = path.lstat().st_mode
+                except OSError:
+                    continue
+                if stat.S_ISDIR(mode):
+                    ids.add(path.name)
+                elif stat.S_ISREG(mode) and path.suffix == ".json" and path.name != INDEX_FILE_NAME:
+                    ids.add(path.stem)
+        processes = []
+        for process_id in sorted(ids):
             try:
-                process = self.get(path.stem)
-            except ValueError:
+                process = self.get(process_id)
+            except (ValueError, OSError):
                 continue
             if process is not None:
                 processes.append(process)
@@ -147,10 +230,20 @@ class FileProcessRegistry(ProcessRegistryPort):
 
         self.update_process(process.process_id, apply)
 
+    def _check_flat_writer(self, process_id: str, path: Path) -> None:
+        # A flat writer must never start a second history for an existing ID.
+        for root in (self.root, *self.legacy_roots):
+            if _has_nested_directory(root, process_id):
+                raise ValueError(f"nested process record is read-only: {process_id}")
+            if root != self.root and not path.exists() and (root / path.name).exists():
+                raise ValueError(f"legacy process requires migration: {process_id}")
+
     def update_process(self, process_id: str, change: Callable[[Process | None], Process]) -> Process:
         """Apply a short lifecycle transition to the latest flat record."""
         path = self._process_path(process_id)
+        self._check_flat_writer(process_id, path)
         with file_lock(self._lock_path(process_id)):
+            self._check_flat_writer(process_id, path)
             current = self.get(process_id)
             updated = change(current)
             if updated == current:
@@ -169,6 +262,7 @@ class FileProcessRegistry(ProcessRegistryPort):
             payload = updated.to_dict()
             payload["schema_version"] = PROCESS_SCHEMA_VERSION
             _validate_record(process_id, payload)
+            self._reconcile(process_id, updated)
             atomic_write_json(path, payload)
             if current is None or current.process_name != updated.process_name:
                 try:
@@ -183,7 +277,7 @@ class FileProcessRegistry(ProcessRegistryPort):
         # Only membership and label changes need a shared lock. Never take
         # another process lock here. Record replacements are atomic.
         with file_lock(self.root / "index.lock"):
-            processes = self.list()
+            processes = self._list_from((self.root,))
             atomic_write_json(
                 self.root / INDEX_FILE_NAME,
                 {
@@ -235,7 +329,11 @@ class FileProcessRegistry(ProcessRegistryPort):
         return self.update_process(process_id, refresh)
 
     def _process_path(self, process_id: str) -> Path:
-        if not process_id or process_id.casefold() == "index" or Path(process_id).name != process_id:
+        if (
+            not process_id
+            or process_id.casefold() in {"index", ".", ".."}
+            or Path(process_id).name != process_id
+        ):
             raise ValueError(f"invalid process_id: {process_id}")
         return self.root / f"{process_id}.json"
 
@@ -253,20 +351,17 @@ class FileProcessRegistryFactory:
         processes_dir = getattr(layout, "processes_dir", None)
         if not isinstance(processes_dir, Path):
             raise TypeError("layout must provide a processes_dir Path")
-        return FileProcessRegistry(processes_dir)
+        return FileProcessRegistry(
+            processes_dir, legacy_roots=tuple(getattr(layout, "legacy_process_dirs", ()))
+        )
 
 
 def list_processes(layout: object) -> list[Process]:
-    """Load processes across canonical and legacy roots (canonical wins)."""
+    """List unambiguous records across canonical and legacy roots."""
     process_roots = getattr(layout, "process_roots", None)
     if not callable(process_roots):
         raise TypeError("layout must provide process_roots()")
-    seen: dict[str, Process] = {}
-    for root in process_roots():
-        if not isinstance(root, Path):
-            continue
-        registry = FileProcessRegistry(root)
-        for process in registry.list():
-            if process.process_id not in seen:
-                seen[process.process_id] = process
-    return list(seen.values())
+    roots = [root for root in process_roots() if isinstance(root, Path)]
+    if not roots:
+        return []
+    return list(FileProcessRegistry(roots[0], legacy_roots=tuple(roots[1:])).list())
