@@ -162,13 +162,14 @@ class RunLifecycleService:
         self._assert_checkpoint_consistency(run_dir=run_dir, checkpoint=checkpoint)
         return checkpoint
 
-    def resume(
+    def validate_resume(
         self,
         run_id: str,
         *,
         checkpoint_id: str,
         caused_by: str | None = None,
-    ) -> str:
+    ) -> tuple[Path, RunCheckpoint, str]:
+        """Check the transition and causal parent without appending run.resume."""
         run_dir = self._resolve_run_dir(run_id)
         self._ensure_unsealed(run_dir=run_dir, run_id=run_id)
         self._assert_transition(run_dir=run_dir, to_state="resuming")
@@ -181,7 +182,18 @@ class RunLifecycleService:
             raise CheckpointConsistencyError(
                 "resume caused_by must match checkpoint last_event_id or the latest run event id"
             )
-        parent_id = caused_by or latest_event_id
+        return run_dir, checkpoint, caused_by or latest_event_id
+
+    def resume(
+        self,
+        run_id: str,
+        *,
+        checkpoint_id: str,
+        caused_by: str | None = None,
+    ) -> str:
+        run_dir, checkpoint, parent_id = self.validate_resume(
+            run_id, checkpoint_id=checkpoint_id, caused_by=caused_by,
+        )
         event_id = runtime_lifecycle_event(
             run_dir,
             run_id,
