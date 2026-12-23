@@ -1,4 +1,8 @@
 <div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/saraeloop/noesis/main/docs/images/noesis-logo-white.png">
+    <img src="https://raw.githubusercontent.com/saraeloop/noesis/main/docs/images/noesis-logo-black.png" width="275" alt="">
+  </picture>
   <h1>Noēsis (νόησις)</h1>
   <p><em>Understanding, made observable.</em></p>
 
