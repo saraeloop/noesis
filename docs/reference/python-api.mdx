@@ -250,8 +250,31 @@ episode ID and resumes after planning by default.
    a mismatch. If the original state cannot be recovered, start a new run and
    obtain a fresh review before executing any side effect.
 
+### Local episode access
+
+Serialize decisions and lifecycle operations for each episode across all tasks,
+threads and workers. Cooperating local writers reject an overlapping mutation
+with `RunLifecycleError` before dispatch. A busy decision submission did not
+record a grant or revocation. Interruption records evidence and cannot recall
+a running child. Use separate sessions for concurrent tasks. Fresh synchronous
+runs from different threads on one session still queue.
+
+On a trusted local filesystem, keep the store and its coordination directory
+writable by the same host account. For `.noesis/episodes`, the runtime keeps
+persistent lock files in `.noesis-locks/episodes` beside `.noesis`. A flat legacy
+store uses its parent's coordination directory. Default workspace snapshots
+ignore `.noesis-locks`. A lock file can remain after release. Do not delete,
+move or replace it while workers may be active. Stop all writers before
+changing storage or upgrading from an older writer.
+
+A child can outlive the worker holding the lock. After an uncertain attempt,
+stop retries, check for live children and reconcile the destination independently.
+Neither lock availability nor a sealed result proves exactly one external effect.
+The guard does not coordinate distributed hosts or mixed runtime versions.
+
 ### Common failure modes
 
+- `RunLifecycleError` reports a busy session or episode, ambiguous local storage or unavailable coordination.
 - `RunSealedError`: lifecycle writes and resume attempts are rejected once `final.json` seals the run.
 - `CheckpointNotFoundError`: `resume`/`resume_run` reference a checkpoint that does not exist.
 - `MissingCausalParentError`: checkpoint/interrupt cannot anchor to a causal parent event.

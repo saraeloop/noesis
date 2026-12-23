@@ -363,7 +363,7 @@ def test_prepare_bridge_rejects_non_subprocess_protocol_without_persisting_draft
 
     with _preserve_config():
         ns.set(runs_dir=str(tmp_path / "runs"), planner_mode="minimal", governance_mode="off")
-        setup = core._bootstrap_episode(
+        with core._bootstrap_episode(
             task="apply canary rollout",
             seed=0,
             tags=None,
@@ -374,7 +374,66 @@ def test_prepare_bridge_rejects_non_subprocess_protocol_without_persisting_draft
             verify=(),
             intuition=False,
             determinism=None,
-        )
+        ) as setup:
+            run_dir = setup.ctx.run_dir
+            ports = ToolRuntimeBridgePorts(
+                prepared_repository=FilePreparedInvocationRepository(run_dir=run_dir),
+                approval_repository=FileApprovalDecisionRepository(run_dir=run_dir),
+                idempotency_store=FileIdempotencyStore(run_dir=run_dir),
+                dispatch=SubprocessToolInvocationAdapter(),
+                normalizer=_IdentityNormalizer(),
+                authenticator=PassthroughAuthenticator(),
+                authorizer=AllowAllAuthorizer(),
+            )
+            lifecycle = create_run_lifecycle_service(context=core.get_context(), workspace=None)
+            bindings = build_tool_invocation_actuation_bindings(
+                request_factory=lambda run_id: _tool_request(
+                    run_id=run_id,
+                    target=target,
+                    draft_id=f"draft:{run_id}:req-http",
+                    protocol=ToolProtocol.HTTP,
+                ),
+                run_dir=run_dir,
+                ports=ports,
+                run_lifecycle=lifecycle,
+                now_fn=setup.now_fn,
+                id_factory=setup.event_id_factory or core.uuid4,
+            )
+
+            episode_id = core._run_episode(
+                setup=setup,
+                task="apply canary rollout",
+                seed=0,
+                tags=None,
+                using=None,
+                actuation_bindings=bindings,
+            )
+
+            assert episode_id == setup.ctx.episode_id
+            assert not target.exists()
+            prepared_root = run_dir / "tool_invocations" / "prepared"
+            assert not prepared_root.exists() or list(prepared_root.glob("*.json")) == []
+            checkpoints_root = run_dir / "checkpoints"
+            assert not checkpoints_root.exists() or list(checkpoints_root.glob("*/checkpoint.json")) == []
+
+
+def _create_paused_run(
+    *,
+    target: Path,
+    preflight: _StaticPreflight | None = None,
+) -> tuple[str, str, str, Path]:
+    with core._bootstrap_episode(
+        task="apply canary rollout",
+        seed=0,
+        tags=None,
+        raw_using_label="core.minimal",
+        adapter_label="adapter:core.minimal",
+        context=core.get_context(),
+        workspace=None,
+        verify=(),
+        intuition=False,
+        determinism=None,
+    ) as setup:
         run_dir = setup.ctx.run_dir
         ports = ToolRuntimeBridgePorts(
             prepared_repository=FilePreparedInvocationRepository(run_dir=run_dir),
@@ -384,15 +443,12 @@ def test_prepare_bridge_rejects_non_subprocess_protocol_without_persisting_draft
             normalizer=_IdentityNormalizer(),
             authenticator=PassthroughAuthenticator(),
             authorizer=AllowAllAuthorizer(),
+            preflight=preflight,
         )
         lifecycle = create_run_lifecycle_service(context=core.get_context(), workspace=None)
+        draft_id = f"draft:{setup.ctx.episode_id}:req-canary"
         bindings = build_tool_invocation_actuation_bindings(
-            request_factory=lambda run_id: _tool_request(
-                run_id=run_id,
-                target=target,
-                draft_id=f"draft:{run_id}:req-http",
-                protocol=ToolProtocol.HTTP,
-            ),
+            request_factory=lambda run_id: _tool_request(run_id=run_id, target=target, draft_id=draft_id),
             run_dir=run_dir,
             ports=ports,
             run_lifecycle=lifecycle,
@@ -409,66 +465,10 @@ def test_prepare_bridge_rejects_non_subprocess_protocol_without_persisting_draft
             actuation_bindings=bindings,
         )
 
-        assert episode_id == setup.ctx.episode_id
-        assert not target.exists()
-        prepared_root = run_dir / "tool_invocations" / "prepared"
-        assert not prepared_root.exists() or list(prepared_root.glob("*.json")) == []
-        checkpoints_root = run_dir / "checkpoints"
-        assert not checkpoints_root.exists() or list(checkpoints_root.glob("*/checkpoint.json")) == []
-
-
-def _create_paused_run(
-    *,
-    target: Path,
-    preflight: _StaticPreflight | None = None,
-) -> tuple[str, str, str, Path]:
-    setup = core._bootstrap_episode(
-        task="apply canary rollout",
-        seed=0,
-        tags=None,
-        raw_using_label="core.minimal",
-        adapter_label="adapter:core.minimal",
-        context=core.get_context(),
-        workspace=None,
-        verify=(),
-        intuition=False,
-        determinism=None,
-    )
-    run_dir = setup.ctx.run_dir
-    ports = ToolRuntimeBridgePorts(
-        prepared_repository=FilePreparedInvocationRepository(run_dir=run_dir),
-        approval_repository=FileApprovalDecisionRepository(run_dir=run_dir),
-        idempotency_store=FileIdempotencyStore(run_dir=run_dir),
-        dispatch=SubprocessToolInvocationAdapter(),
-        normalizer=_IdentityNormalizer(),
-        authenticator=PassthroughAuthenticator(),
-        authorizer=AllowAllAuthorizer(),
-        preflight=preflight,
-    )
-    lifecycle = create_run_lifecycle_service(context=core.get_context(), workspace=None)
-    draft_id = f"draft:{setup.ctx.episode_id}:req-canary"
-    bindings = build_tool_invocation_actuation_bindings(
-        request_factory=lambda run_id: _tool_request(run_id=run_id, target=target, draft_id=draft_id),
-        run_dir=run_dir,
-        ports=ports,
-        run_lifecycle=lifecycle,
-        now_fn=setup.now_fn,
-        id_factory=setup.event_id_factory or core.uuid4,
-    )
-
-    episode_id = core._run_episode(
-        setup=setup,
-        task="apply canary rollout",
-        seed=0,
-        tags=None,
-        using=None,
-        actuation_bindings=bindings,
-    )
-
-    checkpoint_files = list((run_dir / "checkpoints").glob("*/checkpoint.json"))
-    assert len(checkpoint_files) == 1
-    checkpoint_id = checkpoint_files[0].parent.name
-    return episode_id, checkpoint_id, draft_id, run_dir
+        checkpoint_files = list((run_dir / "checkpoints").glob("*/checkpoint.json"))
+        assert len(checkpoint_files) == 1
+        checkpoint_id = checkpoint_files[0].parent.name
+        return episode_id, checkpoint_id, draft_id, run_dir
 
 
 def _tool_request(

@@ -1,7 +1,9 @@
 """Use cases for run interrupt/checkpoint/resume lifecycle operations."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable, cast
@@ -21,6 +23,7 @@ from noesis.domain.run_lifecycle import (
     RunSealedError,
     assert_valid_transition,
 )
+from noesis.infrastructure.episode_admission import admit_episode
 from noesis.infrastructure.immutability import FinalizationSealStatus
 from noesis.runtime.artifacts.immutability import default_artifact_guard
 from noesis.runtime.artifacts.manifest import compute_sha256
@@ -54,6 +57,13 @@ class RunLifecycleService:
     layout: NoesisPaths
     now_fn: Callable[[], str] = now
     id_factory: Callable[[], UUID] = uuid4
+    bound_run_dir: Path | None = None
+
+    @contextmanager
+    def admit(self, run_id: str) -> Iterator[RunLifecycleService]:
+        """Bind nested operations to the directory admitted by the outer caller."""
+        with admit_episode(self.layout, run_id) as directory:
+            yield replace(self, bound_run_dir=directory)
 
     def interrupt(
         self,
@@ -190,6 +200,10 @@ class RunLifecycleService:
         return str(event_id)
 
     def _resolve_run_dir(self, run_id: str) -> Path:
+        if self.bound_run_dir is not None:
+            if self.bound_run_dir.name != run_id:
+                raise CheckpointConsistencyError("episode differs from admitted directory")
+            return self.bound_run_dir
         found = find_episode_dir(run_id, self.layout)
         if found is not None:
             return found
@@ -276,6 +290,8 @@ class RunLifecycleService:
         atomic_write_json(run_dir / relative_path, checkpoint.to_dict())
 
     def _load_checkpoint(self, *, run_dir: Path, checkpoint_id: str) -> RunCheckpoint:
+        if not re.fullmatch(r"chk_[A-Za-z0-9_-]+", checkpoint_id):
+            raise CheckpointNotFoundError("expected a checkpoint ID")
         path = run_dir / CHECKPOINTS_DIR / checkpoint_id / CHECKPOINT_FILE
         if not path.exists():
             raise CheckpointNotFoundError(f"checkpoint '{checkpoint_id}' not found")
@@ -286,6 +302,8 @@ class RunLifecycleService:
         if not isinstance(payload, dict):
             raise CheckpointConsistencyError(f"checkpoint '{checkpoint_id}' payload must be an object")
         checkpoint = RunCheckpoint.from_dict(payload)
+        if checkpoint.run_id != run_dir.name:
+            raise CheckpointConsistencyError("checkpoint belongs to another episode")
         if checkpoint.checkpoint_id != checkpoint_id:
             raise CheckpointConsistencyError(
                 f"checkpoint id mismatch: expected '{checkpoint_id}', got '{checkpoint.checkpoint_id}'"
@@ -380,8 +398,9 @@ def create_run_lifecycle_service(
     """Build a run lifecycle service from runtime configuration."""
     if context is None:
         snapshot = get_config_snapshot()
+        layout = resolve_noesis_paths(workspace=workspace, runs_dir=snapshot.runs_dir)
     else:
         config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
-        snapshot = config_port.get()
-    layout = resolve_noesis_paths(workspace=workspace, runs_dir=snapshot.runs_dir)
+        resolver = context.require("layout", "layout/1.0")
+        layout = resolver.resolve(workspace=workspace, runs_dir=config_port.get().runs_dir)
     return RunLifecycleService(layout=layout)

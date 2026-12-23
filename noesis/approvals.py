@@ -27,7 +27,7 @@ from .infrastructure.tool_invocation.repositories import (
     FilePreparedInvocationRepository,
 )
 from .trace.events import read_events
-from .usecases.run_lifecycle import create_run_lifecycle_service
+from .usecases.run_lifecycle import RunLifecycleService, create_run_lifecycle_service
 from .usecases.tool_invocation.models import ToolInvocationInput
 from .usecases.tool_invocation.review import FILE_COMMAND, checkpoint_review, governance_tags, review_payload
 
@@ -85,15 +85,19 @@ def prepare_subprocess(
             ),
         )
 
-    return prepare_file_command(task, request_factory=propose, context=session.context)
+    with session._lock.scoped():
+        return prepare_file_command(task, request_factory=propose, context=session.context)
 
 
-def _pending(episode_id: str) -> tuple[Path, dict[str, Any]]:
+def _service(episode_id: str) -> RunLifecycleService:
     from . import session_provider
 
     if not episode_id.startswith("ep_") or Path(episode_id).name != episode_id:
         raise ValueError("expected an episode ID")
-    service = create_run_lifecycle_service(context=session_provider().current().context, workspace=None)
+    return create_run_lifecycle_service(context=session_provider().current().context, workspace=None)
+
+
+def _pending(episode_id: str, service: RunLifecycleService) -> tuple[Path, dict[str, Any]]:
     root = service.resolve_run_dir(episode_id)
     events = read_events(root)
     latest = next((e for e in reversed(events) if e.get("event_type") == "run.checkpoint"), None)
@@ -118,7 +122,7 @@ def _pending(episode_id: str) -> tuple[Path, dict[str, Any]]:
 
 def pending_review(episode_id: str) -> dict[str, Any]:
     """Return a detached JSON snapshot for presentation and subsequent submission."""
-    _, review = _pending(episode_id)
+    _, review = _pending(episode_id, _service(episode_id))
     return json.loads(canonical_json(review))
 
 
@@ -131,25 +135,29 @@ def record_decision(
     expires_at: datetime | None = None,
 ) -> str:
     """Replace the current decision after external authentication. False also revokes."""
-    root, expected = _pending(episode_id)
-    if canonical_json(review) != canonical_json(expected):
-        raise ApprovalDecisionBindingError("submit the exact review for this episode and checkpoint")
-    if type(approved) is not bool or not isinstance(approver_id, str) or not approver_id.strip():
-        raise ValueError("a boolean decision and nonempty reviewer identity are required")
-    if approved and (not isinstance(expires_at, datetime) or expires_at.utcoffset() is None):
-        raise ValueError("approval requires a timezone-aware expiry")
-    invocation = expected["invocation"]
-    decision = ToolApprovalDecision(
-        decision_id=str(uuid4()),
-        run_id=episode_id,
-        request_id=invocation["request_id"],
-        draft_id=invocation["draft_id"],
-        candidate_id=invocation["governance"]["candidate_id"],
-        status=ApprovalDecisionStatus.APPROVED if approved else ApprovalDecisionStatus.REJECTED,
-        reviewed_fingerprint=expected["review_fingerprint"],
-        impact_hash=invocation["preflight"]["impact_hash"],
-        approver_id=approver_id,
-        expires_at=expires_at.astimezone(timezone.utc).isoformat() if approved and expires_at else None,
-    )
-    FileApprovalDecisionRepository(run_dir=root).save(decision)
-    return decision.decision_id
+    from . import session_provider
+
+    session = session_provider().current()
+    with session._lock.scoped(), _service(episode_id).admit(episode_id) as service:
+        root, expected = _pending(episode_id, service)
+        if canonical_json(review) != canonical_json(expected):
+            raise ApprovalDecisionBindingError("submit the exact review for this episode and checkpoint")
+        if type(approved) is not bool or not isinstance(approver_id, str) or not approver_id.strip():
+            raise ValueError("a boolean decision and nonempty reviewer identity are required")
+        if approved and (not isinstance(expires_at, datetime) or expires_at.utcoffset() is None):
+            raise ValueError("approval requires a timezone-aware expiry")
+        invocation = expected["invocation"]
+        decision = ToolApprovalDecision(
+            decision_id=str(uuid4()),
+            run_id=episode_id,
+            request_id=invocation["request_id"],
+            draft_id=invocation["draft_id"],
+            candidate_id=invocation["governance"]["candidate_id"],
+            status=ApprovalDecisionStatus.APPROVED if approved else ApprovalDecisionStatus.REJECTED,
+            reviewed_fingerprint=expected["review_fingerprint"],
+            impact_hash=invocation["preflight"]["impact_hash"],
+            approver_id=approver_id,
+            expires_at=expires_at.astimezone(timezone.utc).isoformat() if approved and expires_at else None,
+        )
+        FileApprovalDecisionRepository(run_dir=root).save(decision)
+        return decision.decision_id

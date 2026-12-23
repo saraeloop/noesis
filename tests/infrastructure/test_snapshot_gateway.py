@@ -35,6 +35,7 @@ def test_capture_ignores_segment_tokens(tmp_path: Path) -> None:
     _write_text(workspace / "__pycache__" / "skip.txt", "ignored")
     _write_text(workspace / ".venv" / "skip.txt", "ignored")
     _write_text(workspace / ".noesis" / "skip.txt", "ignored")
+    _write_text(workspace / ".noesis-locks" / "episodes" / "test.lock", "ignored")
     _write_text(workspace / "__init__" / "keep.txt", "ok")
 
     gateway = FileSystemSnapshotGateway()

@@ -71,7 +71,7 @@ class NoesisSession:
         merged_tags = self._config.merge_tags(tags)
         workspace_path = Path(workspace) if workspace is not None else None
         verify_specs = normalize_verify(verify)
-        with self._lock.scoped():
+        with self._lock.scoped(wait=True):
             if runner is not None:
                 request = SessionRunRequest(
                     task=task,
@@ -117,7 +117,7 @@ class NoesisSession:
         merged_tags = self._config.merge_tags(tags)
         workspace_path = Path(workspace) if workspace is not None else None
         verify_specs = normalize_verify(verify)
-        with self._lock.scoped():
+        with self._lock.scoped(wait=True):
             return core_run_using(
                 using=using,
                 task=task,

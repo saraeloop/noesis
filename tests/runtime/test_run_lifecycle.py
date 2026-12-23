@@ -211,7 +211,7 @@ def test_run_episode_rejects_graph_execution_when_actuation_bindings_are_present
 
     with _preserve_config():
         ns.set(runs_dir=str(runs_dir), planner_mode="minimal", governance_mode="enforce")
-        setup = core._bootstrap_episode(
+        with core._bootstrap_episode(
             task="safe operation",
             seed=0,
             tags=None,
@@ -222,27 +222,27 @@ def test_run_episode_rejects_graph_execution_when_actuation_bindings_are_present
             verify=(),
             intuition=False,
             determinism=None,
-        )
-        bindings = build_governed_actuation_bindings(
-            kind="shell",
-            payload={"command": "echo ok"},
-            tool_label="shell",
-            executor=lambda **_: {"ok": True},
-            state_hash_resolver=lambda: f"sha256:{'0' * 64}",
-            provenance=None,
-            risk_tags=None,
-            redaction=None,
-        )
-
-        with pytest.raises(ValueError, match="actuation_bindings cannot be combined with graph-based execution"):
-            core._run_episode(
-                setup=setup,
-                task="safe operation",
-                seed=0,
-                tags=None,
-                using="adapter:test",
-                actuation_bindings=bindings,
+        ) as setup:
+            bindings = build_governed_actuation_bindings(
+                kind="shell",
+                payload={"command": "echo ok"},
+                tool_label="shell",
+                executor=lambda **_: {"ok": True},
+                state_hash_resolver=lambda: f"sha256:{'0' * 64}",
+                provenance=None,
+                risk_tags=None,
+                redaction=None,
             )
+
+            with pytest.raises(ValueError, match="actuation_bindings cannot be combined with graph-based execution"):
+                core._run_episode(
+                    setup=setup,
+                    task="safe operation",
+                    seed=0,
+                    tags=None,
+                    using="adapter:test",
+                    actuation_bindings=bindings,
+                )
 
 
 def test_resume_rejects_history_mismatch_against_checkpoint_anchor(tmp_path: Path) -> None:
