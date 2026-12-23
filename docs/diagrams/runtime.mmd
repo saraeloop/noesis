@@ -1,0 +1,20 @@
+---
+config:
+  theme: base
+  themeVariables:
+    fontFamily: Arial, sans-serif
+    primaryColor: "#eff6ff"
+    primaryTextColor: "#172554"
+    primaryBorderColor: "#3b82f6"
+    lineColor: "#475569"
+    edgeLabelBackground: "#ffffff"
+---
+flowchart TD
+    A["Agent, graph or workflow"] --> B["Noēsis runtime"]
+    B --> C["Episode evidence<br/>events.jsonl · state.json"]
+    B --> H["Mediated side effects"]
+    C -->|Terminal| F["final.json · manifest.json"]
+    C -->|Paused| I["Interrupt and checkpoint<br/>for continuation"]
+    style B fill:#1e40af,color:#ffffff
+%% Regenerate from the repository root with @mermaid-js/mermaid-cli 11.4.2
+%% mmdc -i docs/diagrams/runtime.mmd -o docs/diagrams/runtime.png -s 2 -b white

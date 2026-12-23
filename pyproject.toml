@@ -84,7 +84,9 @@ noesis = "noesis.cli.__main__:main"
 [project.urls]
 Homepage = "https://github.com/saraeloop/noesis"
 Repository = "https://github.com/saraeloop/noesis"
-Documentation = "https://deepwiki.com/saraeloop/noesis"
+Documentation = "https://docs.noesis.systems/"
+Issues = "https://github.com/saraeloop/noesis/issues"
+Changelog = "https://github.com/saraeloop/noesis/releases"
 
 # Only release tags on the main lineage supply package versions. The historical
 # 1.0.0 tags live on separate lines. Bootstrap the first release from this base.
