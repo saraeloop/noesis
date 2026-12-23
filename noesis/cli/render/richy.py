@@ -130,7 +130,15 @@ class RichRenderer:
             for row in rows:
                 eid = row.get("episode_id")
                 if eid:
-                    self.console.print(eid)
+                    self.console.print(Text(eid), soft_wrap=True)
+            return
+
+        # A no-wrap Rich table still crops cells when the columns cannot fit.
+        id_width = max((len(row.get("episode_id", "")) for row in rows), default=0)
+        id_width = max(id_width, len("EPISODE_ID"))
+        if self.console.width < 25 + id_width + 4 + len("TASK"):
+            for line in formatters.format_rows_for_plain(rows):
+                self.console.print(Text(line), soft_wrap=True)
             return
 
         table = Table(
@@ -142,12 +150,12 @@ class RichRenderer:
             row_styles=None,
         )
         table.add_column("STARTED_AT", style=_safe_style(self.console, "muted", "dim"), no_wrap=True, justify="right", max_width=25)
-        table.add_column("EPISODE_ID", style=_safe_style(self.console, "accent", "bright_cyan"), no_wrap=True, max_width=28)
+        table.add_column("EPISODE_ID", style=_safe_style(self.console, "accent", "bright_cyan"), no_wrap=True, width=id_width)
         table.add_column("TASK", style=_safe_style(self.console, "val", "white"))
         for row in rows:
             table.add_row(
                 (row.get("started_at", "")[:25]),
-                (row.get("episode_id", "")[:28]),
+                Text(row.get("episode_id", "")),
                 row.get("task", ""),
             )
         self.console.print(table)
