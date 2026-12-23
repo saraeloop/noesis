@@ -81,7 +81,6 @@ class EnvTomlConfig(ConfigPort):
 
     def set(self, **overrides: object) -> ConfigSnapshot:
         self._state = apply_runtime_overrides(self._state, overrides)
-        self._ensure_directories(self._state)
         return self._to_snapshot(self._state)
 
     def reload(self) -> ConfigSnapshot:
@@ -96,7 +95,6 @@ class EnvTomlConfig(ConfigPort):
             config = apply_runtime_overrides(config, env_overrides)
 
         self._state = config
-        self._ensure_directories(self._state)
         return self._to_snapshot(self._state)
 
     def supports(self, capability: str) -> bool:
@@ -167,7 +165,3 @@ class EnvTomlConfig(ConfigPort):
             governance_timeout_ms=config.governance_timeout_ms,
             governance_pause_on_veto=config.governance_pause_on_veto,
         )
-
-    @staticmethod
-    def _ensure_directories(config: RuntimeConfig) -> None:
-        config.learn_home.expanduser().mkdir(parents=True, exist_ok=True)

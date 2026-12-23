@@ -30,7 +30,7 @@ Install **`noesis-core`** from [PyPI](https://pypi.org/project/noesis-core/), im
 
 ## Run your first episode
 
-The defaults use `./.noesis/` for run data and `~/.noesis/state` for learning. For a read-only home or project-local storage, [redirect both paths](/reference/configuration#storage-before-first-use) before running the example.
+This example writes run data under `./.noesis/` and coordination locks under `./.noesis-locks/`. The installed Noēsis runtime needs no writable home directory for this example. Runs that record learning proposals also use `~/.noesis/state` by default. See [how to redirect storage](/reference/configuration#storage-before-first-use).
 
 Save this as `demo.py`. The built-in workflow records a local episode and prints its ID.
 

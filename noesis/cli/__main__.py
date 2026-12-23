@@ -893,41 +893,6 @@ def diagnostics(
         checks=checks,
     )
     exit_code = DIAGNOSTICS.run(args, ctx, renderer)
-    # Skip additional strict checks in replay mode - replay has its own exit code logic
-    if mode == "replay":
-        if exit_code:
-            raise typer.Exit(code=exit_code)
-        return
-    strict_argv = _LAST_ARGV is not None and "--strict" in _LAST_ARGV
-    if (strict or strict_argv) and exit_code == 0:
-        try:
-            snapshot = ctx.config_snapshot
-            if snapshot is not None:
-                learn_home = getattr(snapshot, "learn_home", None)
-                if learn_home and not Path(str(learn_home)).expanduser().exists():
-                    exit_code = 1
-        except Exception:  # noqa: BLE001
-            pass
-    if (strict or strict_argv) and exit_code == 0:
-        try:
-            from noesis.runtime.config_provider import get_config_snapshot
-
-            snapshot = get_config_snapshot()
-            learn_home = getattr(snapshot, "learn_home", None)
-            if learn_home is None:
-                learn_home = getattr(ctx.config_snapshot, "learn_home", None) or ctx.ns.get().get("learn_home")
-            if learn_home and not Path(str(learn_home)).expanduser().exists():
-                exit_code = 1
-        except Exception:  # noqa: BLE001
-            pass
-        if exit_code == 0:
-            try:
-                checks = list(DIAGNOSTICS._run_checks(ctx.config_snapshot, ctx.runtime_context.list_ports()))
-                overall = DIAGNOSTICS._overall_status(checks)
-                if overall == "warn":
-                    exit_code = 1
-            except Exception:  # noqa: BLE001
-                pass
     if exit_code:
         raise typer.Exit(code=exit_code)
 
