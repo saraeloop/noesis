@@ -249,6 +249,11 @@ def test_deterministic_session_runs_are_byte_identical(tmp_path: Path) -> None:
         == _bytes(run_b_root, episode_b, "summary.json")
     ), "summary.json drifted"
 
+    # Fixed episode clocks own action times before the event sink runs.
+    actions_a = json.loads(_bytes(run_a_root, episode_a, "state.json"))["outcomes"]["actions"]
+    actions_b = json.loads(_bytes(run_b_root, episode_b, "state.json"))["outcomes"]["actions"]
+    assert actions_a and actions_a == actions_b
+
     # Structural equality for state.json
     state_a = _normalized_state(run_a_root, episode_a)
     state_b = _normalized_state(run_b_root, episode_b)

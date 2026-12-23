@@ -4,23 +4,26 @@ import json
 from pathlib import Path
 from shutil import copytree
 
+import pytest
+
 from scripts import gen_schema, schema_guard
 
 
-def test_guard_checks_published_schema_mirrors_without_writing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["event", "state"])
+def test_guard_checks_published_schema_mirrors_without_writing(tmp_path, monkeypatch, name):
     root = Path(gen_schema.__file__).resolve().parents[1]
-    for directory in ("docs/schema", "noesis/trace/schemas", "internals/schema"):
+    for directory in ("docs/schema", "noesis/trace/schemas", "noesis/state", "internals/schema"):
         copytree(root / directory, tmp_path / directory)
     monkeypatch.setattr(gen_schema, "BASE_DIR", tmp_path)
     monkeypatch.setattr(gen_schema, "SCHEMA_SRC_DIR", tmp_path / "internal_docs/schema")
     monkeypatch.setattr(gen_schema, "SCHEMA_OUT_DIR", tmp_path / "docs/schema")
     assert gen_schema.main(["--check"]) == 0
     assert not (tmp_path / "docs/schema/MANIFEST.json").exists()
-    event = next((tmp_path / "docs/schema/event").glob("*.json"))
-    changed = json.dumps({**json.loads(event.read_text()), "title": "Unexpected drift"})
-    event.write_text(changed)
+    mirror = next((tmp_path / "docs/schema" / name).glob("*.json"))
+    changed = json.dumps({**json.loads(mirror.read_text()), "title": "Unexpected drift"})
+    mirror.write_text(changed)
     assert gen_schema.main(["--check"]) != 0
-    assert event.read_text() == changed
+    assert mirror.read_text() == changed
 
 
 def test_guard_reports_unversioned_prompt_change(monkeypatch):

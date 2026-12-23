@@ -117,3 +117,52 @@ def test_state_repository_empty_context_adapter_does_not_override_persisted_usin
     )
     loaded = RuntimeStateRepository(context=context_rehydrate).init(context_rehydrate)
     assert loaded.adapter_label == "GraphAlpha"
+
+
+def test_restores_recorded_optional_fields_and_dormant_facts(tmp_path):
+    from copy import deepcopy
+
+    ctx = EpisodeContext(
+        run_dir=tmp_path, episode_id="ep-history", seed=1, task="inspect", tags={},
+        adapter_label="original", started_at="2025-01-01T00:00:00Z",
+    )
+    path = tmp_path / "state.json"
+    RuntimeStateRepository(context=ctx).init()
+    data = json.loads(path.read_text())
+    provenance = {
+        "source": "test", "evidence_ids": [], "policy_id": "", "adapter_id": "custom",
+        "x-policy": {"threshold": 0},
+    }
+    data["beliefs"] = [{"statement": "retained", "confidence": 0.0,
+                        "timestamp": ctx.started_at, "provenance": provenance}]
+    data["memory"] = {"scratchpad": "existing", "facts": [{
+        "type": "note", "key": "prior", "value": [None, 0], "ttl_sec": 0,
+        "provenance": provenance, "x-source": False,
+    }]}
+    data["plan"].update({"rationale": "", "x-extra": 0, "steps": [{
+        "id": "s", "kind": "act", "description": "inspect", "status": "pending",
+        "rationale": "", "depends_on": [], "inputs": {}, "outputs": {"key": [1]},
+        "x-policy": {"nested": "yes"},
+    }]})
+    action = {
+        "id": "act-3", "kind": "adapter", "step_id": "", "tool": "demo", "input_excerpt": "",
+        "result_status": "ok", "timestamp": ctx.started_at, "provenance": provenance,
+        "result_artifacts": [{"type": "doc", "uri": "urn:ref", "sha256": "", "x-meta": [False]}],
+        "x-receipt": {"recorded": True},
+    }
+    data["outcomes"]["actions"] = [action, dict(action, id="act-" + "1" * 5000, result_artifacts=[])]
+    path.write_text(json.dumps(data))
+    ctx.adapter_label = "later"
+    repo = RuntimeStateRepository(context=ctx)
+    loaded = repo.init()
+    assert deepcopy(loaded).to_dict() == data
+    repo.persist(loaded)
+    assert json.loads(path.read_text()) == data
+    assert loaded.record_action(kind="test", tool="t", input_excerpt="", result_status="ok").id == "act-4"
+
+    del data["outcomes"]["actions"][0]["timestamp"]
+    del data["plan"]["updated_at"]
+    path.write_text(json.dumps(data))
+    sparse = RuntimeStateRepository(context=ctx).init()
+    assert sparse.to_dict() == data
+    assert json.loads(path.read_text()) == data

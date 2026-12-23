@@ -48,6 +48,8 @@ from noesis.domain.faculties.intuition import (
 from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotPolicy
 from noesis.domain.state import CognitiveEvent, CognitiveMetrics, CognitiveVerb, LineageTracker, NoesisState, PlanKind, PlanStep, OUTCOME_STATUS_VETOED
 from noesis.domain.verification import Assertion, FileContentReader, SnapshotPaths, VerificationSummary
+from noesis.runtime.plan_projection import project_plan_state
+from noesis.runtime.state_projection import project_actions
 from noesis.usecases.direction_handoff import recorded_handoff
 from noesis.usecases.actuation.candidate_builder import DefaultActionCandidateBuilder
 from noesis.usecases.actuation.governed_actuator import ActionCandidateBuilder, GovernedActuator
@@ -105,21 +107,12 @@ class _NullEventSink:
         _ = (event, agent_id)
 
 
-class _NullEventHistory:
-    """No-op event history used by fallback instrumentation."""
-
-    def read(self, run_dir: Path) -> Sequence[Mapping[str, object]]:
-        _ = run_dir
-        return ()
-
-
 def _null_instrumentation(context: EpisodeContextPort) -> "EpisodeInstrumentation":
     """Explicit fallback when callers do not provide instrumentation."""
     return EpisodeInstrumentation(
         clock=_NullClock(),
         emitter=_NullEventSink(),
         lineage=LineageTracker(),
-        event_history=_NullEventHistory(),
         prompt_recorder=getattr(context, "prompt_recorder", None),
         now=lambda: _NULL_TIME,
         event_id_factory=uuid4,
@@ -414,6 +407,7 @@ class EpisodeRunner:
                     workspace=workspace,
                     run_dir=context.run_dir,
                 )
+            prior_actions = len(state.actions)
             try:
                 actuation, act_event = self._run_act(
                     plan,
@@ -424,6 +418,7 @@ class EpisodeRunner:
                 )
                 adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
+                self._retain_recorded_actions(context, state, prior_actions)
                 adapter_result = "error"
                 actuation = ActuationResult(
                     status="error",
@@ -553,6 +548,7 @@ class EpisodeRunner:
                     workspace=workspace,
                     run_dir=context.run_dir,
                 )
+            prior_actions = len(state.actions)
             try:
                 actuation, act_event = await self._run_act_async(
                     plan,
@@ -563,6 +559,7 @@ class EpisodeRunner:
                 )
                 adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
+                self._retain_recorded_actions(context, state, prior_actions)
                 adapter_result = "error"
                 actuation = ActuationResult(
                     status="error",
@@ -658,10 +655,33 @@ class EpisodeRunner:
             verification=verification.to_dict(),
         )
 
+    def _retain_recorded_actions(
+        self, context: EpisodeContextPort, state: NoesisState, prior_actions: int
+    ) -> None:
+        # A failed append can follow a real external effect. Keep the failure
+        # and any already recorded Acts, without inventing execution evidence.
+        if len(state.actions) == prior_actions:
+            return
+        events = self._event_history.read(context.run_dir)
+        plan = project_plan_state(events)
+        if plan is not None:
+            state.plan_steps = plan.steps
+        recorded = {action["id"] for action in project_actions(events)}
+        state.actions[prior_actions:] = [
+            action for action in state.actions[prior_actions:] if action.id in recorded
+        ]
+
+    def _init_state(self, request: EpisodeRequest) -> NoesisState:
+        state = self._deps.state_repository.init(request.context)
+        clock = self._clock
+        if not isinstance(clock, _NullClock):
+            state._action_timing = lambda: clock.stop(clock.start(CognitiveVerb.ACT))
+        return state
+
     def run(self, request: EpisodeRequest) -> EpisodeResult:
         context = request.context
         self._seed_lineage(context)
-        state = self._deps.state_repository.init(request.context)
+        state = self._init_state(request)
 
         observe_event = self._run_observe(request, state)
         intuition_result = self._run_intuition(request, state, observe_event.event_id)
@@ -685,7 +705,7 @@ class EpisodeRunner:
     async def run_async(self, request: EpisodeRequest) -> EpisodeResult:
         context = request.context
         self._seed_lineage(context)
-        state = self._deps.state_repository.init(request.context)
+        state = self._init_state(request)
 
         observe_event = self._run_observe(request, state)
         intuition_result = self._run_intuition(request, state, observe_event.event_id)
@@ -719,16 +739,16 @@ class EpisodeRunner:
             raise ValueError("resume requires anchor metadata from checkpoint/resume lifecycle evidence")
         self._seed_lineage(context)
         plan_anchor, prefix = self._validate_resume_anchor(context=context, anchor=anchor)
-        state = self._deps.state_repository.init(request.context)
+        state = self._init_state(request)
 
         plan_steps = list(plan) if plan is not None else list(state.plan.steps)
         if not plan_steps:
             raise ValueError("resume requires a non-empty plan")
-        state.set_plan(
-            steps=plan_steps,
-            rationale=state.plan_rationale or "resumed from checkpoint",
-            source="planner.resume",
-        )
+        # Resume continues the checkpointed Plan. Only a new Plan event can
+        # change its source, rationale, steps or completion time.
+        if plan_steps != state.plan_steps:
+            raise ValueError("resume plan differs from the checkpointed plan")
+        plan_steps = state.plan_steps
         # References to the original plan are advisory. Execution still descends
         # from run.resume and passes through the current governance gate.
         handoff = recorded_handoff(prefix, context.episode_id)

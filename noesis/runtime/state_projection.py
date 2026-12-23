@@ -7,6 +7,7 @@ persisted in state but are not primary cognitive events.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -83,7 +84,7 @@ def project_state_projection(events: Sequence[Mapping[str, object]]) -> StatePro
         return StateProjection(
             status=status,
             summary=summary if isinstance(summary, str) else None,
-            metrics=dict(metrics) if isinstance(metrics, Mapping) else {},
+            metrics=deepcopy(dict(metrics)) if isinstance(metrics, Mapping) else {},
             links={
                 str(key): str(value)
                 for key, value in links.items()
@@ -91,3 +92,28 @@ def project_state_projection(events: Sequence[Mapping[str, object]]) -> StatePro
             },
         )
     return None
+
+
+def project_actions(events: Sequence[Mapping[str, object]]) -> list[dict[str, Any]]:
+    """Reconstruct recorded actions in stream order, without inferring dispatch.
+
+    Sparse historical Acts may have no action ID or completion time. A synthetic
+    Act summarizes a phase and must never be counted as another tool call.
+    """
+    actions: list[dict[str, Any]] = []
+    for event in events:
+        if event.get("phase") != "act":
+            continue
+        payload = event.get("payload")
+        if not isinstance(payload, Mapping) or payload.get("synthetic") or "action_id" not in payload:
+            continue
+        action: dict[str, Any] = {"id": payload["action_id"]}
+        if "timestamp" in event:
+            action["timestamp"] = event["timestamp"]
+        for key, value in payload.items():
+            if key in {
+                "kind", "tool", "input_excerpt", "result_status", "step_id", "provenance", "result_artifacts"
+            } or key.startswith("x-"):
+                action[key] = deepcopy(value)
+        actions.append(action)
+    return actions

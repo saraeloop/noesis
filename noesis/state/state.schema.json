@@ -49,7 +49,8 @@
       "properties": {
         "events": { "type": "string" },
         "summary": { "type": "string" },
-        "learn": { "type": "string" }
+        "learn": { "type": "string" },
+        "manifest": { "type": "string" }
       }
     }
   },
@@ -97,11 +98,11 @@
         "started_at": { "$ref": "#/$defs/timestamp" },
         "tags": {
           "type": "object",
-          "additionalProperties": {
-            "type": ["string", "number", "boolean"]
-          }
+          "description": "Caller-supplied JSON metadata at episode start.",
+          "additionalProperties": true
         },
-        "using": { "type": "string" }
+        "using": { "type": "string" },
+        "intuition_mode": { "enum": ["advisory", "interventive", "hybrid"] }
       },
       "patternProperties": { "^x-": {} }
     },
@@ -207,7 +208,7 @@
           "type": "string",
           "enum": ["ok", "error", "vetoed", "aborted", "partial", "pending"]
         },
-        "summary": { "type": "string" },
+        "summary": { "type": ["string", "null"] },
         "actions": {
           "type": "array",
           "items": { "$ref": "#/$defs/action" }
@@ -238,7 +239,7 @@
         "input_excerpt": { "type": "string" },
         "result_status": {
           "type": "string",
-          "enum": ["ok", "error", "vetoed", "aborted", "partial", "pending"]
+          "enum": ["ok", "error", "vetoed", "aborted", "partial", "pending", "succeeded", "failed", "replayed"]
         },
         "timestamp": { "$ref": "#/$defs/timestamp" },
         "step_id": { "$ref": "#/$defs/id" },
