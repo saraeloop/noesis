@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..registry import REGISTRY, get_specs_by_group, get_all_groups, GROUP_TITLES, CommandGroup
+from ..registry import GROUP_TITLES, HELP_COMMANDS, get_all_groups
 
 
 @dataclass(frozen=True)
@@ -48,26 +48,19 @@ def build_help_screen(version: str) -> HelpScreen:
         CommandGroupInfo(
             title=GROUP_TITLES[group],
             commands=tuple(
-                CommandInfo(name=spec.cmd.name, one_liner=spec.meta.one_liner)
-                for spec in get_specs_by_group(group)
+                CommandInfo(name=name, one_liner=meta.one_liner)
+                for name, meta in HELP_COMMANDS.items()
+                if meta.group == group
             ),
         )
         for group in get_all_groups()
     )
-
-    # Collect first example from each command (up to 5)
-    examples: list[str] = []
-    for spec in REGISTRY.values():
-        if spec.meta.examples:
-            examples.append(spec.meta.examples[0])
-        if len(examples) >= 5:
-            break
 
     return HelpScreen(
         version=version,
         tagline="Run, inspect, and govern cognitive episodes.",
         usage="noesis <command> [options]",
         groups=groups,
-        examples=tuple(examples),
+        examples=tuple(HELP_COMMANDS[name].examples[0] for name in ("run", "ps", "version")),
         footer="Tip: noesis help <command> or noesis <command> -h for details.",
     )

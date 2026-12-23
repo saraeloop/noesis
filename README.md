@@ -36,7 +36,14 @@ Prefer pip? Use `pip install noesis-core` and omit `uv run` from the commands be
 
 By default, Noēsis writes episode, process and index data under `./.noesis/`. Loading configuration can also create `~/.noesis/state` for learning, even with learning off. To keep both locations in the project, set `NOESIS_RUNS_DIR="$PWD/.noesis/episodes"` and `NOESIS_LEARN_HOME="$PWD/.noesis/state"` with `export` before running Python or the CLI. See [storage configuration](https://docs.noesis.systems/reference/configuration#storage-before-first-use).
 
-Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
+For a first local episode, run these commands.
+
+```bash
+uv run noesis run "Draft release notes"
+uv run noesis ps --limit 1
+```
+
+To see how a veto works, save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
 
 ```python
 import noesis as ns

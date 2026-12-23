@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from noesis.cli import main as cli_main
@@ -92,21 +94,12 @@ class TestHomeScreenStructure:
     def test_quick_start_uses_registry_examples(self) -> None:
         """Quick start items use examples from registry metadata."""
         from noesis.cli.content.home import build_home_screen
-        from noesis.cli.registry import REGISTRY
+        from noesis.cli.registry import HELP_COMMANDS
 
         screen = build_home_screen("test")
-
-        for item in screen.quick_start:
-            # Command should contain a known command name
-            found_cmd = None
-            for name in REGISTRY:
-                if name in item.command:
-                    found_cmd = name
-                    break
-            assert found_cmd is not None, f"Quick start command '{item.command}' not in registry"
-
-            # Description should match registry one_liner
-            assert item.description == REGISTRY[found_cmd].meta.one_liner
+        assert [item.command for item in screen.quick_start] == [
+            HELP_COMMANDS[name].examples[0] for name in ("run", "ps")
+        ]
 
 
 class TestHelpScreenStructure:
@@ -124,51 +117,38 @@ class TestHelpScreenStructure:
 
         assert help_group_titles == expected_titles
 
-    def test_help_contains_all_registry_commands(self) -> None:
-        """Help screen contains every command from registry."""
+    def test_help_matches_visible_commands(self) -> None:
+        from typer.main import get_command
+
+        from noesis.cli.__main__ import app
         from noesis.cli.content.help import build_help_screen
-        from noesis.cli.registry import REGISTRY
+        from noesis.cli.registry import HELP_COMMANDS
 
+        commands = get_command(app).commands
+        visible = {name for name, cmd in commands.items() if not cmd.hidden}
         screen = build_help_screen("test")
-        help_cmd_names = {
-            cmd.name for group in screen.groups for cmd in group.commands
-        }
+        entries = {cmd.name: cmd.one_liner for group in screen.groups for cmd in group.commands}
+        assert entries.keys() == visible
+        assert entries == {name: meta.one_liner for name, meta in HELP_COMMANDS.items()}
+        assert "new" in commands and "new" not in visible
+        assert {"run", "ps", "solve"} <= visible
 
-        registry_names = set(REGISTRY.keys())
-
-        assert help_cmd_names == registry_names
-
-    def test_help_one_liners_match_registry(self) -> None:
-        """Help screen one-liners match registry metadata."""
+    def test_readme_starts_with_the_help_examples(self) -> None:
         from noesis.cli.content.help import build_help_screen
-        from noesis.cli.registry import REGISTRY
 
-        screen = build_help_screen("test")
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+        commands = [line.removeprefix("uv run ") for line in readme.splitlines() if line.startswith("uv run noesis ")]
+        assert commands[:2] == list(build_help_screen("test").examples[:2])
 
-        for group in screen.groups:
-            for cmd in group.commands:
-                registry_one_liner = REGISTRY[cmd.name].meta.one_liner
-                assert cmd.one_liner == registry_one_liner, (
-                    f"Mismatch for {cmd.name}: '{cmd.one_liner}' != '{registry_one_liner}'"
-                )
+    def test_legacy_help_hides_placeholder(self) -> None:
+        import argparse
 
-    def test_help_examples_come_from_registry(self) -> None:
-        """Help screen examples are drawn from registry metadata."""
-        from noesis.cli.content.help import build_help_screen
-        from noesis.cli.registry import REGISTRY
+        from noesis.cli.parser import build_parser
 
-        screen = build_help_screen("test")
-
-        # Collect all examples from registry
-        all_registry_examples = set()
-        for spec in REGISTRY.values():
-            all_registry_examples.update(spec.meta.examples)
-
-        # Every help example should be in registry
-        for example in screen.examples:
-            assert example in all_registry_examples, (
-                f"Help example '{example}' not found in registry"
-            )
+        parser, _ = build_parser(argparse.RawTextHelpFormatter)
+        assert "new" not in parser.format_help()
+        assert "solve react" not in parser.format_help()
+        assert parser.parse_args(["new", "flow", "demo"]).command == "new"
 
 
 # ─────────────────────────────────────────────────────────────────────────────

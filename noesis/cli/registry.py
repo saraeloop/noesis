@@ -95,7 +95,6 @@ REGISTRY: Dict[str, CommandSpec] = {
         meta=CommandMeta(
             group="execute",
             one_liner="Run an episode with an adapter/flow",
-            examples=('noesis solve react "Weekly plan"',),
         ),
     ),
     # ── Observe ──────────────────────────────────────────────────────────────
@@ -138,7 +137,7 @@ REGISTRY: Dict[str, CommandSpec] = {
         meta=CommandMeta(
             group="observe",
             one_liner="Interactive episode browser (TUI)",
-            examples=("noesis browse", "noesis browse -n 100"),
+            examples=("noesis browse",),
             show_on_home=True,
         ),
     ),
@@ -182,7 +181,7 @@ REGISTRY: Dict[str, CommandSpec] = {
         meta=CommandMeta(
             group="verify",
             one_liner="Stability diagnostics and replay compare",
-            examples=("noesis diagnostics replay <episode_id>",),
+            examples=("noesis diagnostics",),
             show_on_home=True,
         ),
     ),
@@ -192,7 +191,7 @@ REGISTRY: Dict[str, CommandSpec] = {
         meta=CommandMeta(
             group="maintain",
             one_liner="Codemod deprecated shims to the modern API",
-            examples=("noesis migrate --check",),
+            examples=("noesis migrate --help",),
         ),
     ),
     "version": CommandSpec(
@@ -207,8 +206,7 @@ REGISTRY: Dict[str, CommandSpec] = {
         cmd=NEW_COMMAND,
         meta=CommandMeta(
             group="maintain",
-            one_liner="Scaffold a starter flow or policy",
-            examples=("noesis new flow my_flow",),
+            one_liner="Report legacy scaffolding status",
         ),
     ),
     "help": CommandSpec(
@@ -230,6 +228,19 @@ COMMANDS: Dict[str, Command] = {name: spec.cmd for name, spec in REGISTRY.items(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Presentation metadata also covers commands implemented directly in Typer.
+# Keep the legacy dispatcher intact, including the callable placeholder.
+QUICK_START = 'noesis run "Draft release notes"'
+HELP_COMMANDS: dict[str, CommandMeta] = {
+    "run": CommandMeta("execute", "Start a local episode", (QUICK_START,)),
+    "ps": CommandMeta("observe", "List recent episodes", ("noesis ps --limit 1",)),
+    "processes": CommandMeta("observe", "List registered processes"),
+    "runs": CommandMeta("observe", "List runs for a process"),
+    "migrate-layout": CommandMeta("maintain", "Migrate legacy storage"),
+    **{name: spec.meta for name, spec in REGISTRY.items() if name != "new"},
+}
+
+
 # QUERY HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -268,7 +279,7 @@ def register_commands(
         command = spec.cmd
         parser = subparsers.add_parser(
             command.name,
-            help=command.help,
+            **({"help": command.help} if name in HELP_COMMANDS else {}),
             formatter_class=formatter_class,
             parents=parents,
         )
