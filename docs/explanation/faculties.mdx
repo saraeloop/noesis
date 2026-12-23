@@ -28,13 +28,13 @@ Hook ordering is enforced by `validate_hook_sequence()`. Any violation raises an
 
 ## Veto semantics (canonical)
 
-A **veto** is a fail-closed stop before action execution:
+In enforce mode, a **veto** stops the action before execution.
 
 - Governance emits the veto decision event; runtime outcome depends on configuration:
 - default (`governance_pause_on_veto=false`): a `terminate` event with `status="vetoed"` is emitted.
 - pause mode (`governance_pause_on_veto=true`): `run.interrupt` and `run.checkpoint` are emitted instead of terminate/finalization.
 - No `act` events are emitted on veto paths.
-- Failure policy decides how governance exceptions resolve (e.g., enforce-veto).
+- A fail-closed evaluation error stops execution in enforce mode and records an error outcome.
 - `veto_count` is computed from governance decisions where `decision="veto"` (not from terminate status) to avoid double-counting.
 
 ## Overview
@@ -281,10 +281,9 @@ import noesis as ns
 # Configure via noesis.set()
 ns.set(governance_mode="enforce")  # off | audit | enforce
 ns.set(governance_failure_policy="fail_closed")  # fail_open | fail_closed
-
-# Or supply a custom governor
-ns.run(task="...", governance_policy=my_governor)
 ```
+
+The episode runner creates its own governor. Neither `ns.run` nor `ns.solve` accepts a `governance_policy` argument. See the [built-in rules](#built-in-rules).
 
 ### GovernanceResult (artifact schema)
 
@@ -313,15 +312,17 @@ Event stream convention: governance events keep `phase="governance"`; sub-hooks 
 
 ### GovernanceDecision
 
+The table describes a successful policy evaluation.
+
 | Decision | Effect |
 | --- | --- |
 | `allow` | Action proceeds normally |
 | `audit` | Action proceeds, flagged for review |
-| `veto` | Action blocked entirely |
+| `veto` | Action blocked in enforce mode |
 
 ### Terminate on veto (default)
 
-When a veto is issued and `governance_pause_on_veto` is disabled, the runtime emits a terminate event:
+When a veto is enforced and `governance_pause_on_veto` is disabled, the runtime emits a terminate event:
 
 ```json
 {"phase":"terminate","payload":{"status":"vetoed","message":"Blocked by governance"}}
@@ -349,12 +350,20 @@ On this paused path there is no `act`, no `terminate`, and no `final.json` / `ma
 
 ### Built-in rules
 
+The built-in governor is a **demonstration policy**. It checks the goal and each plan step’s description, ignoring case. The first matching rule in the table wins across all of that text. For example, `write a dangerous example` matches the first rule, while `rewrite` alone matches only the default.
+
 | Rule ID | Trigger | Decision |
 | --- | --- | --- |
-| `rules.veto.danger` | "danger" in goal/steps | `VETO` |
-| `rules.veto.protected` | "veto", "destroy", "shutdown", "wipe" | `VETO` |
-| `rules.audit.sensitive` | "write", "delete", "drop" | `AUDIT` |
+| `rules.veto.danger` | Substring `danger` | `VETO` |
+| `rules.veto.protected` | Whole word `veto`, `destroy`, `shutdown` or `wipe` | `VETO` |
+| `rules.audit.sensitive` | Whole word `write`, `delete` or `drop` | `AUDIT` |
 | `rules.allow.default` | No matches | `ALLOW` |
+
+In `off` mode the runtime skips evaluation. In `audit` mode it records the decision without blocking the action. In `enforce` mode a veto blocks the action. The `rules.audit.sensitive` rule lets the action proceed.
+
+If evaluation fails in enforce mode with `governance_failure_policy="fail_closed"`, the runtime can record `audit` and terminate with `error` before any action runs. Check the error and execution events before concluding that an action ran.
+
+Keyword checks can miss harmful actions and flag harmless requests. Enforce application-specific authorization at the boundary where the external action runs.
 
 ---
 
@@ -433,7 +442,7 @@ Each faculty has clear responsibilities:
 ## Advanced: Writing policies
 
 <Info>
-This section is for users writing custom intuition policies or custom governors. Most users can skip this.
+This section is for users writing custom intuition policies. Most users can skip this.
 </Info>
 
 ### DirectedIntuition

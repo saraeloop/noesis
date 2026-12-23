@@ -1,8 +1,8 @@
 """Curated re-exports for governance configuration and artifact parsing.
 
-Most users configure governance via noesis.set(governance_mode=...) and observe
-artifacts. This module is for parsing governance payloads or (advanced) supplying
-a custom governor via noesis.run(..., governance_policy=...).
+Configure episode governance with noesis.set(governance_mode=...). The runtime
+uses a built-in demonstration policy. Its keyword checks do not authorize
+application actions. Neither run nor solve accepts a governance_policy argument.
 """
 
 from noesis.domain.faculties.governance import (
