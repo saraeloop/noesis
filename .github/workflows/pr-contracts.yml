@@ -178,6 +178,15 @@ jobs:
           bin/python -I -c 'import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ["UV_PYTHON"].split(".")))'
           bin/python -I -m pytest -v test_handoff.py test_handoff_resume.py test_continuity.py
 
+      - name: Type-check a consumer against the installed wheel
+        if: needs.determine-changes.outputs.contracts == 'true'
+        run: |
+          target="$RUNNER_TEMP/direction"
+          cp tests/typing/installed_consumer.py "$target/"
+          cd "$target"
+          "$GITHUB_WORKSPACE/.venv/bin/python" -I -m mypy --config-file= --strict \
+            --python-executable "$target/bin/python" installed_consumer.py
+
       - name: Exercise the LangGraph guide with PyPI and the candidate wheel
         if: needs.determine-changes.outputs.contracts == 'true'
         run: |
