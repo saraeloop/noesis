@@ -727,7 +727,7 @@ def _parse_workspace_diff(raw: Any) -> VerificationDiffVM | None:
     added = raw.get("added")
     modified = raw.get("modified")
     deleted = raw.get("deleted")
-    if not all(isinstance(value, list) for value in (added, modified, deleted)):
+    if not isinstance(added, list) or not isinstance(modified, list) or not isinstance(deleted, list):
         return None
     if not all(all(isinstance(item, str) for item in value) for value in (added, modified, deleted)):
         return None
