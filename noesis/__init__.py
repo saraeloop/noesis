@@ -58,6 +58,12 @@ def _current_session() -> NoesisSession:
     return _SESSION_PROVIDER.current()
 
 
+def _validate_task(task: object) -> None:
+    # Accept str subclasses without consulting a proxy’s __class__.
+    if not issubclass(type(task), str):
+        raise TypeError("task must be a string")
+
+
 def run(
     task: str,
     *,
@@ -70,6 +76,7 @@ def run(
     verify: VerifyInput = None,
 ) -> str:
     """Execute a task using the default session (planner derived from config)."""
+    _validate_task(task)
     workspace_path = Path(workspace) if workspace is not None else None
     verify_spec = normalize_verify(verify)
     if context is not None:
@@ -109,6 +116,7 @@ def solve(
     verify: VerifyInput = None,
 ) -> str:
     """Execute a task using an explicit graph/adapter."""
+    _validate_task(task)
     workspace_path = Path(workspace) if workspace is not None else None
     verify_spec = normalize_verify(verify)
     if context is not None:
@@ -266,6 +274,7 @@ async def solve_async(
     verify: VerifyInput = None,
 ) -> str:
     """Execute a task using an explicit graph/adapter (async)."""
+    _validate_task(task)
     workspace_path = Path(workspace) if workspace is not None else None
     verify_spec = normalize_verify(verify)
     if context is not None:
