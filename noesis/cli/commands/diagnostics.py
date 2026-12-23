@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,11 +159,24 @@ class DiagnosticsCommand:
 
     def _check_learn_home(self, path: Path) -> CheckResult:
         expanded = path.expanduser()
-        if not expanded.exists():
-            return CheckResult("learn_home", "warn", f"{expanded} (missing)")
-        if not expanded.is_dir():
-            return CheckResult("learn_home", "error", f"{expanded} is not a directory")
-        return CheckResult("learn_home", "ok", str(expanded))
+        # Look for the closest existing directory without a write probe.
+        policies = expanded / "policies"
+        for candidate in (policies, *policies.parents):
+            try:
+                mode = candidate.stat().st_mode
+            except FileNotFoundError:
+                if candidate.is_symlink():
+                    return CheckResult("learn_home", "error", f"{candidate} is a broken link")
+                continue
+            except OSError as exc:
+                return CheckResult("learn_home", "error", str(exc))
+            if not stat.S_ISDIR(mode):
+                return CheckResult("learn_home", "error", f"{candidate} is not a directory")
+            if not os.access(candidate, os.W_OK | os.X_OK):
+                return CheckResult("learn_home", "warn", f"{candidate} not writable")
+            detail = str(expanded) if candidate == policies else f"{policies} (created on first write)"
+            return CheckResult("learn_home", "ok", detail)
+        return CheckResult("learn_home", "error", f"{expanded} is unavailable")
 
     def _check_confidence_bounds(self, name: str, value: float) -> CheckResult:
         if 0.0 <= value <= 1.0:

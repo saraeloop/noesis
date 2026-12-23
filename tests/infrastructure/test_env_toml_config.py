@@ -49,3 +49,18 @@ def test_toml_section_requires_mapping(tmp_path):
             config_candidates=("broken.toml",),
             toml_loader=fake_loader,
         )
+
+
+def test_learning_config_resolves_paths_without_creating_them(tmp_path: Path) -> None:
+    toml, env, manual = (tmp_path / name for name in ("toml", "env", "manual"))
+    (tmp_path / "noesis.toml").write_text(
+        f"[noesis]\nlearn_home = '{toml}'\n", encoding="utf-8"
+    )
+    provider = EnvTomlConfig(cwd=tmp_path, env={"NOESIS_LEARN_MODE": "off"})
+    assert provider.get().learn_home == toml
+    assert provider.set(learn_home=manual).learn_home == manual
+    assert provider.reload().learn_home == toml
+
+    provider = EnvTomlConfig(cwd=tmp_path, env={"NOESIS_LEARN_HOME": str(env)})
+    assert provider.get().learn_home == env
+    assert not any(path.exists() for path in (toml, env, manual))

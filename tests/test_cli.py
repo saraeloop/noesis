@@ -101,20 +101,28 @@ def test_cli_diagnostics_json(tmp_path, capsys):
     assert checks["latest_summary"]["status"] == "ok"
 
 
-def test_cli_diagnostics_strict_warn(tmp_path, capsys):
-    runs_dir = tmp_path / "runs"
-    learn_home = tmp_path / "learn"
+def test_cli_diagnostics_lazy_learn_home(tmp_path, capsys):
+    learn_home = tmp_path / "nested" / "state"
+    ns.set(runs_dir=str(tmp_path / "runs"), learn_home=str(learn_home))
+    args = ["diagnostics", "--strict", "--json", "--checks", "learn_home"]
 
-    ns.set(
-        runs_dir=str(runs_dir),
-        learn_home=str(learn_home),
-    )
-    # remove learn_home after configuration to trigger warn
-    learn_home.rmdir()
+    assert cli_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["checks"][0]["status"] == "ok"
+    assert not learn_home.parent.exists()
 
-    code = cli_main(["diagnostics", "--strict"])
-    capsys.readouterr()
-    assert code == 1
+    learn_home.mkdir(parents=True)
+    (learn_home / "policies").touch()
+    assert cli_main(args) == 1
+    assert json.loads(capsys.readouterr().out)["checks"][0]["status"] == "error"
+
+
+def test_cli_diagnostics_strict_warn(tmp_path, capsys, monkeypatch):
+    ns.set(runs_dir=str(tmp_path / "runs"), learn_home=str(tmp_path / "learn"))
+    monkeypatch.setattr("noesis.cli.commands.diagnostics.os.access", lambda path, mode: False)
+    args = ["diagnostics", "--json", "--checks", "learn_home"]
+    assert cli_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["checks"][0]["status"] == "warn"
+    assert cli_main([*args, "--strict"]) == 1
 
 
 def test_cli_diagnostics_checks_filter(tmp_path, capsys):
