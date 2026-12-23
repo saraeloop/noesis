@@ -525,7 +525,7 @@ from noesis.governance import GovernanceMode
 
 GovernanceMode.OFF      # Governance disabled (default)
 GovernanceMode.AUDIT    # Record decisions; never blocks execution
-GovernanceMode.ENFORCE  # Veto terminates the episode before Act
+GovernanceMode.ENFORCE  # Veto blocks the action and terminates or pauses the episode
 ```
 
 ### GovernanceFailurePolicy
@@ -534,7 +534,7 @@ GovernanceMode.ENFORCE  # Veto terminates the episode before Act
 from noesis.governance import GovernanceFailurePolicy
 
 GovernanceFailurePolicy.FAIL_OPEN    # On error, allow action
-GovernanceFailurePolicy.FAIL_CLOSED  # On error, treat as veto
+GovernanceFailurePolicy.FAIL_CLOSED  # In enforce mode, stop before dispatch on evaluation error
 ```
 
 Default depends on mode: `audit` → `fail_open`, `enforce` → `fail_closed`.
@@ -545,9 +545,11 @@ Default depends on mode: `audit` → `fail_open`, `enforce` → `fail_closed`.
 from noesis.governance import GovernanceDecision
 
 GovernanceDecision.ALLOW  # Action proceeds
-GovernanceDecision.AUDIT  # Action proceeds, flagged for review
-GovernanceDecision.VETO   # Action blocked
+GovernanceDecision.AUDIT  # A successful audit rule permits the action
+GovernanceDecision.VETO   # Action blocked in enforce mode
 ```
+
+An evaluation error can also produce an `audit` record. Check the error and the episode outcome before inferring that an action ran.
 
 ### GovernanceResult
 
@@ -563,7 +565,9 @@ from noesis.governance import GovernanceResult
 ### Custom governors
 
 <Note>
-Custom governor injection is not part of the v1.0.0 runtime/CLI execution surface. Governance is configured via `ns.set(governance_mode=..., governance_failure_policy=...)` and uses the built-in pre-act governor.
+Configure episode governance with `ns.set(governance_mode="enforce", governance_failure_policy="fail_closed")`. The runtime uses the [built-in demonstration policy](/explanation/faculties#built-in-rules). Applications must enforce their own authorization checks.
+
+`ns.run`, `ns.solve` and `ns.solve_async` do not accept `governance_policy`. The [process-wide registry](/reference/configuration) accepts that setting through `ns.set`, but it does not replace the episode runner’s governor.
 </Note>
 
 ### Governed side effects (pre-act gating)

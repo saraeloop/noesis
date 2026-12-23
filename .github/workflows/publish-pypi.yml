@@ -78,6 +78,7 @@ jobs:
           SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" uv build "$RUNNER_TEMP/release-source" --out-dir "$PWD/dist"
           if [[ -f dist/.gitignore ]]; then mv dist/.gitignore "$RUNNER_TEMP/uv-ignore"; fi
           python scripts/check_release.py inspect "$VERSION"
+          uv run --no-project --with 'readme-renderer[md]==46.0' python scripts/check_readme.py dist/*.whl
           uvx --from twine==7.0.0 twine check --strict dist/*
           uv build --wheel dist/*.tar.gz --out-dir "$RUNNER_TEMP/rebuilt"
           cmp dist/*.whl "$RUNNER_TEMP"/rebuilt/*.whl
