@@ -17,7 +17,12 @@ An adapter is any execution target that Noēsis can invoke.
 
 `ns.solve()` invokes the resolved `using=` target in the **act** phase by calling `invoke()`, then `run()`, then `__call__()` (in that order). EpisodeRunner owns cognition, governance, and event emission.
 
-If you're already inside an event loop, use `ns.solve_async(...)`, which preserves the same invocation order and semantics while allowing async adapters to be awaited.
+Use `await ns.solve_async(...)` for a fresh run with an async adapter.
+Both `ns.solve` and `ns.resume_run` are synchronous. For adapter continuation,
+supply the matching adapter with a synchronous entry point that returns a
+concrete result. In 1.1.2, returning a coroutine on the synchronous path can
+record success without running its body. A fresh async solve cannot resume
+an existing checkpoint.
 
 ### The `execute(...)` adapter protocol (advanced)
 
@@ -187,7 +192,12 @@ Prepared/approval/idempotency records are persisted under the run directory:
 - `tool_invocations/approvals/*.json`
 - `tool_invocations/idempotency/*.json`
 
-Recommended flow:
+Have one host serialize all decisions and resumes per episode across workers.
+Concurrent resumes can duplicate effects. If a previous dispatch is uncertain,
+[reconcile the destination and check for a live child](/guides/human-in-the-loop#recover-from-uncertain-dispatch)
+before considering a retry.
+
+For a new review:
 
 1. Confirm one pending draft exists in `tool_invocations/prepared/` for the target run.
 2. Persist an approved `ToolApprovalDecision` bound to the same `run_id + draft_id`.
