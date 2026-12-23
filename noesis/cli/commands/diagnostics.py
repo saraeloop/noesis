@@ -21,6 +21,7 @@ from noesis.runtime.artifacts.verify import ManifestVerifier
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION
 
 from ..context import CLIContext
+from ..terminal import summary_issues
 from ..render.base import OutputRenderer
 
 SENSITIVE_KEYS = {"api_key", "token", "secret", "password", "auth", "bearer"}
@@ -235,13 +236,13 @@ class DiagnosticsCommand:
                     data = json.loads(summary_path.read_text(encoding="utf-8"))
                 except Exception:
                     return CheckResult("latest_summary", "warn", f"{summary_path} unreadable")
-                schema = data.get("schema_version")
-                if schema == SUMMARY_SCHEMA_VERSION:
+                issues = summary_issues(data) if isinstance(data, dict) else ["expected an object"]
+                if not issues:
                     return CheckResult("latest_summary", "ok", f"{summary_path}")
                 return CheckResult(
                     "latest_summary",
                     "warn",
-                    f"{summary_path} schema_version={schema}",
+                    f"{summary_path} {issues[0]}",
                 )
         return CheckResult("latest_summary", "ok", "no summary artifacts found")
 

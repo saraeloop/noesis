@@ -26,18 +26,15 @@ type EpisodeStatus struct {
 }
 
 // classifyEpisode maps summary-derived fields to a UI status.
-// Source of truth order:
-// 1) summary.status / status_raw for terminal states (vetoed, error).
-// 2) summary.outcome for verification-driven outcomes (goal_not_achieved, success_unverified, success).
-// 3) flags.governance_mode + veto_count for audit/veto hints when available.
+// Only the reader can corroborate a veto. Raw outcomes lack version and
+// provenance, and a veto count can belong to an earlier paused attempt.
 func classifyEpisode(ep cli.EpisodeRow) EpisodeStatus {
 	outcome := strings.ToLower(strings.TrimSpace(ep.OutcomeOrDefault()))
 	status := strings.ToLower(strings.TrimSpace(ep.Status))
 	statusRaw := strings.ToLower(strings.TrimSpace(derefString(ep.StatusRaw)))
 	govMode := flagString(ep.Flags, "governance_mode")
-	vetoCount := derefInt(ep.VetoCount)
 
-	if status == "vetoed" || statusRaw == "vetoed" || outcome == "vetoed" || (vetoCount > 0 && govMode == "enforce") {
+	if status == "vetoed" {
 		return EpisodeStatus{Label: "VETOED", Severity: "warn", OutcomeKey: "vetoed", Bucket: BucketBlocked}
 	}
 

@@ -321,18 +321,7 @@ class BrowseApp(App):
                 duration_sec = row.get("duration_sec", 0)
                 duration_str = f"{duration_sec:.2f}s" if duration_sec else "—"
 
-                # Derive status from multiple fields
-                status = row.get("status")
-                if not status:
-                    # Fallback: derive from success/veto_count
-                    if row.get("veto_count", 0) > 0:
-                        status = "VETOED"
-                    elif row.get("success"):
-                        status = "SUCCESS"
-                    else:
-                        status = "UNKNOWN"
-                else:
-                    status = status.upper()
+                status = (row.get("status") or ("success" if row.get("success") else "unknown")).upper()
 
                 outcome = normalize_outcome(
                     row.get("outcome"),

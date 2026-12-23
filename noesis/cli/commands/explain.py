@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ..context import CLIContext
 from ..render.base import OutputRenderer
-from ..query import load_episode_dir, read_summary, iter_events
+from ..query import load_episode_dir, read_summary, iter_events, read_state
+from ..terminal import read_terminal
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -99,11 +101,15 @@ def _build_explain_vm(
     episode_id: str,
     summary: dict[str, Any] | None,
     events: list[dict[str, Any]],
+    *,
+    ep_dir: Path | None = None,
 ) -> ExplainVM:
     """Build ExplainVM from artifacts."""
     summary = summary or {}
     task = summary.get("task", "(no task)")
-    status = summary.get("status", "unknown")
+    status, _ = read_terminal(
+        summary, events, ep_dir=ep_dir, state=read_state(ep_dir) if ep_dir else None, episode_id=episode_id,
+    )
 
     governance: GovernanceDecision | None = None
     intuition_advice: list[IntuitionAdvice] = []
@@ -114,6 +120,8 @@ def _build_explain_vm(
         phase = event.get("phase", "")
         payload = event.get("payload", {}) or {}
 
+        if event.get("event_type") == "run.resume":
+            governance = None
         if phase == "governance":
             decision = payload.get("decision", "")
             if decision in ("veto", "audit", "allow"):
@@ -204,7 +212,7 @@ class ExplainCommand:
             summary = read_summary(ep_dir)
             events = list(iter_events(ep_dir))
 
-        vm = _build_explain_vm(episode_id, summary, events)
+        vm = _build_explain_vm(episode_id, summary, events, ep_dir=ep_dir if ep_dir.exists() else None)
 
         if args.json:
             renderer.json(_vm_to_dict(vm))

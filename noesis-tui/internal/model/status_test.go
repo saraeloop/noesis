@@ -65,14 +65,33 @@ func TestClassifyEpisode(t *testing.T) {
 			sev:   "muted",
 		},
 		{
-			name: "vetoed via veto_count",
+			name: "prior pause followed by success",
 			ep: cli.EpisodeRow{
 				VetoCount: intPtr(1),
+				Outcome:   strPtr("success"),
 				Flags:     map[string]any{"governance_mode": "enforce"},
 			},
-			want:  BucketBlocked,
-			label: "VETOED",
-			sev:   "warn",
+			want: BucketOK, label: "SUCCESS", sev: "ok",
+		},
+		{
+			name: "corroborated historical error",
+			ep:   cli.EpisodeRow{Status: "vetoed", Outcome: strPtr("error")},
+			want: BucketBlocked, label: "VETOED", sev: "warn",
+		},
+		{
+			name: "unversioned veto is insufficient",
+			ep:   cli.EpisodeRow{Outcome: strPtr("vetoed"), StatusRaw: strPtr("vetoed")},
+			want: BucketUnknown, label: "UNKNOWN", sev: "muted",
+		},
+		{
+			name: "contradictory outcome",
+			ep:   cli.EpisodeRow{Status: "error", Outcome: strPtr("vetoed")},
+			want: BucketError, label: "ERROR", sev: "err",
+		},
+		{
+			name: "policy failure after pause",
+			ep:   cli.EpisodeRow{VetoCount: intPtr(1), Flags: map[string]any{"governance_mode": "enforce"}, Outcome: strPtr("error")},
+			want: BucketError, label: "ERROR", sev: "err",
 		},
 	}
 

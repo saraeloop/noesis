@@ -113,6 +113,33 @@ def _handoff_issue(
     return None
 
 
+def provenance_issues(
+    summary: dict[str, Any], state: dict[str, Any] | None, final: dict[str, Any] | None,
+) -> list[str]:
+    """Compare only episode-local identities. The registry may describe a newer run."""
+    identities: dict[str, Any] = {"run_id": summary.get("episode_id")}
+    issues = []
+    for label, artifact in (("summary", summary), ("state", state), ("final", final)):
+        if artifact is None:
+            continue
+        process = artifact if label == "final" else artifact.get("process", {})
+        if not isinstance(process, dict):
+            issues.append(f"{label}.json invalid process")
+            continue
+        for key in ("id", "run_index", "run_id"):
+            field = "process_id" if label == "final" and key == "id" else key
+            if field not in process:
+                continue
+            value = process[field]
+            if key == "run_index":
+                valid = type(value) is int and value > 0
+            else:
+                valid = isinstance(value, str) and bool(value.strip())
+            if not valid or identities.setdefault(key, value) != value:
+                issues.append(f"{label}.json invalid or conflicting process {key}")
+    return issues
+
+
 def validate_evidence(
     summary: dict[str, Any],
     events: Sequence[dict[str, Any]],
@@ -123,13 +150,19 @@ def validate_evidence(
     if not events:
         return ["events.jsonl is empty"]
     issues = _review_issues(events)
+    if state is not None and (
+        not isinstance(state.get("episode"), dict) or not isinstance(state.get("outcomes"), dict)
+    ):
+        return [*issues, "state.json invalid episode or outcomes"]
+    if not isinstance(summary.get("flags", {}), dict):
+        return [*issues, "summary.json invalid flags"]
     if events[0]["phase"] != "start" or not any(e["phase"] == "plan" for e in events):
         issues.append("events.jsonl missing initial start or plan")
     episode = summary.get("episode_id", events[0].get("episode_id"))
     flags = summary.get("flags") or {}
     candidate = None
     governance = None
-    blocked = failed_closed = acted = paused = False
+    blocked = failed_closed = acted = paused = evaluation_error = False
     execution = terminal = act_outcome = None
     pending_dispatch = False
     seen: set[str] = set()
@@ -148,16 +181,22 @@ def validate_evidence(
                 issues.append(f"{where} invalid resume after termination or unresolved dispatch")
             candidate = None
             governance = None
-            blocked = failed_closed = acted = paused = False
+            blocked = failed_closed = acted = paused = evaluation_error = False
             act_outcome = execution = None
-        elif phase == "runtime" and event.get("event_type") == "run.interrupt":
-            paused = True
+        elif phase == "runtime" and event.get("event_type") in ("run.interrupt", "run.checkpoint"):
+            if terminal:
+                issues.append(f"{where} interruption or checkpoint after termination")
+            if event.get("event_type") == "run.interrupt":
+                paused = True
         elif phase == "action_candidate":
             candidate = payload.get("action_candidate_id")
         elif phase == "governance":
+            if terminal or blocked or failed_closed or paused:
+                issues.append(f"{where} governance after terminal decision or interrupt")
             if acted:
                 issues.append(f"{where} governance must precede act")
             governance = payload
+            evaluation_error |= payload.get("error") is not None
             failed_closed = (
                 payload.get("error") is not None
                 and payload["mode"] == "enforce"
@@ -184,7 +223,18 @@ def validate_evidence(
                 if not act_outcome:
                     issues.append(f"{where} missing act outcome")
         elif phase == "insight" and terminal:
-            success = payload.get("metrics", {}).get("success")
+            insight = payload.get("metrics", {})
+            if not isinstance(insight, dict):
+                issues.append(f"{where} invalid insight metrics")
+                continue
+            if terminal == "vetoed":
+                metrics = summary.get("metrics", {})
+                for key in ("act_count", "veto_count"):
+                    if key in insight and (
+                        type(insight[key]) is not int or (key in metrics and insight[key] != metrics[key])
+                    ):
+                        issues.append(f"{where} insight {key} disagrees with summary")
+            success = insight.get("success")
             if success is not None and success != (terminal == "ok"):
                 issues.append(f"{where} insight disagrees with termination")
         elif phase == "tool":
@@ -204,6 +254,11 @@ def validate_evidence(
                     issues.append(f"{where} tool status disagrees with event name")
                 if "exit_code" in payload and (payload["exit_code"] == 0) != (execution == "ok"):
                     issues.append(f"{where} tool exit code conflicts with execution result")
+        elif event.get("event_type") == "run.state_projection" and terminal:
+            projection = payload.get("outcomes", {})
+            if (not isinstance(projection, dict) or projection.get("status", terminal) != terminal
+                    or payload.get("status", terminal) != terminal):
+                issues.append(f"{where} state projection disagrees with termination")
         elif phase == "terminate":
             if terminal or paused:
                 issues.append(f"{where} unexpected termination")
@@ -223,6 +278,15 @@ def validate_evidence(
         return [*issues, "events.jsonl missing or invalid termination"]
     if blocked != (terminal == "vetoed"):
         issues.append("governance veto and terminate.status disagree")
+    if terminal == "vetoed":
+        if evaluation_error:
+            issues.append("governance evaluation error conflicts with veto")
+        if summary.get("status", terminal) != terminal:
+            issues.append("summary.json status disagrees with veto")
+        if state and state.get("outcomes", {}).get("actions"):
+            issues.append("state.json records actions despite veto")
+        if summary.get("metrics", {}).get("act_count", 0) != 0:
+            issues.append("summary.json records actions despite veto")
     if governance is not None:
         for key in ("mode", "failure_policy"):
             if flags.get("governance_" + key) != governance[key]:
@@ -268,7 +332,8 @@ def validate_evidence(
     metrics = summary.get("metrics", {})
     if isinstance(metrics, dict) and metrics.get("success") != (terminal == "ok"):
         issues.append("summary.json metrics.success disagrees with execution")
-    if summary.get("outcome") != outcome:
+    expected_outcome = "vetoed" if terminal == "vetoed" and summary.get("schema_version") == "2.0.0" else outcome
+    if summary.get("outcome") != expected_outcome:
         issues.append("summary.json outcome disagrees with execution or verification")
     if final is not None:
         expected = map_outcome_to_final_contract(outcome=outcome, terminal_status=terminal)

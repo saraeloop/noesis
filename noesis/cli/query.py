@@ -6,7 +6,7 @@ import json
 
 from noesis.trace.events import EVENTS_FILE, iter_events as _iter_events
 from noesis.trace.summary import SUMMARY_FILE, read_summary as _read_summary
-from noesis.trace.schema import EVENTS_SCHEMA_VERSION, SUMMARY_SCHEMA_VERSION
+from noesis.trace.schema import EVENTS_SCHEMA_VERSION
 from noesis.cli.viewer_time import parse_iso
 from noesis.runtime.artifacts.manifest import MANIFEST_FILE_NAME
 from noesis.runtime.paths import resolve_noesis_paths, find_episode_dir
@@ -63,27 +63,28 @@ def episode_status(
         if isinstance(source, dict):
             status = source.get("status")
             if isinstance(status, str) and status:
-                return status.lower()
+                return status.strip().lower()
 
     if events:
         for event in reversed(events):
             phase = event.get("phase")
             payload = event.get("payload") or {}
+            if event.get("event_type") == "run.resume":
+                return "unknown"
+            if event.get("event_type") == "run.interrupt":
+                return "interrupted"
             if phase == "error":
                 return "error"
             if phase == "terminate":
                 status = payload.get("status")
                 if isinstance(status, str) and status:
-                    return status.lower()
+                    return status.strip().lower()
 
     metrics = (summary or {}).get("metrics", {}) if isinstance(summary, dict) else {}
-    flags = (summary or {}).get("flags", {}) if isinstance(summary, dict) else {}
-    governance_mode = flags.get("governance_mode")
-    veto_count = metrics.get("veto_count")
-    success = metrics.get("success")
-    if isinstance(veto_count, int) and veto_count > 0 and governance_mode == "enforce":
-        return "vetoed"
-    if success in {0, False}:
+    if not summary:
+        return "unknown"
+    success = metrics.get("success") if isinstance(metrics, dict) else None
+    if success == 0:
         return "error"
     return "ok"
 
@@ -148,7 +149,7 @@ def phase_latencies_ms(
 
 
 def schema_label(summary: Optional[Dict[str, Any]]) -> str:
-    summary_version = SUMMARY_SCHEMA_VERSION
+    summary_version = "unknown"
     if isinstance(summary, dict):
         candidate = summary.get("schema_version")
         if isinstance(candidate, str) and candidate:

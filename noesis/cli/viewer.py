@@ -11,6 +11,7 @@ from functools import lru_cache
 from noesis.trace.events import read_events as read_events_from_dir
 from noesis.trace.summary import read_summary as read_summary_from_dir
 from noesis.trace.summary import SUMMARY_FILE
+from noesis.cli.terminal import summary_issues
 from noesis.trace.events import EVENTS_FILE
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION, EVENTS_SCHEMA_VERSION, events_schema_path
 from jsonschema import Draft202012Validator
@@ -268,6 +269,8 @@ def _require(condition: bool, *, file: str, schema: str, pointer: str, message: 
 
 def validate_summary(summary: Dict[str, Any], *, schema: str, file_label: str) -> List[ValidationIssue]:
     issues: List[ValidationIssue] = []
+    issues.extend(ValidationIssue(file=file_label, schema=schema, pointer="$", message=message)
+                  for message in summary_issues(summary))
     required_fields = ("schema_version", "episode_id", "task", "started_at")
     for field in required_fields:
         issue = _require(field in summary, file=file_label, schema=schema, pointer=field, message="missing")
@@ -368,7 +371,7 @@ def load_episode_view(
         summary, events, paths = _load_from_episode_id(ns, runtime_context, target)
         source = f"episode:{target}"
 
-    schema_version = summary.get("schema_version") or SUMMARY_SCHEMA_VERSION
+    schema_version = summary.get("schema_version") or "unknown"
     if schema_override:
         schema_version = schema_override
     summary_schema_label = f"summary/{schema_version}"
