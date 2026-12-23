@@ -238,14 +238,15 @@ JSON fields (`MigrationResult.to_dict()`):
 | `episodes_copied` | Number of `ep_*` directories copied |
 | `processes_copied` | Number of process `*.json` files copied |
 | `legacy_roots` | Absolute paths that were scanned |
-| `warnings` | Per-entry copy failures |
+| `warnings` | Skipped records, copy failures or an unavailable migration report |
 
 Constraints:
 
 - Only **directories named `ep_*`** are treated as episodes. Nested `label/ep_...` trees are not flattened.
 - Existing destination paths are skipped (no overwrite).
 - Stop writers before migration. The command skips process indexes, nested IDs and ambiguous records. Check `warnings` before resuming writers. See [Reading mixed layouts](/reference/process-registry#reading-mixed-layouts).
-- A marker file `MIGRATED_FROM.json` is written at the layout root.
+- Each invocation replaces the report at `.noesis-ci/migrations/MIGRATED_FROM.json` beside the physical `.noesis/` directory. For a direct legacy root, look under `.noesis-ci/migrations/legacy/<root-name>/` in its parent.
+- Old `MIGRATED_FROM.json` files inside runtime storage are left untouched. A report write failure adds a warning. Use this invocation’s JSON output to check what was copied.
 
 After migration, confirm with `noesis ps` and `noesis processes`. Full layout notes: [Configure shared episode storage](/guides/configure-shared-storage).
 

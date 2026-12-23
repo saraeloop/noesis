@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 
+from noesis.infrastructure.episode_admission import validate_episode_layout
 from noesis.infrastructure.process_registry import INDEX_FILE_NAME, FileProcessRegistry, _has_nested_directory
 from noesis.runtime.paths import NoesisPaths
 from noesis.runtime.serialization import atomic_write_json
@@ -30,6 +31,7 @@ class MigrationResult:
 
 
 def migrate_layout(layout: NoesisPaths) -> MigrationResult:
+    validate_episode_layout(layout)
     layout.root.mkdir(parents=True, exist_ok=True)
     layout.episodes_dir.mkdir(parents=True, exist_ok=True)
     layout.processes_dir.mkdir(parents=True, exist_ok=True)
@@ -91,12 +93,38 @@ def _copy_processes(layout: NoesisPaths, result: MigrationResult) -> None:
             result.warnings.append(f"process copy failed: {pid} -> {exc}")
 
 
+def _marker_path(layout: NoesisPaths) -> Path:
+    root = layout.root.resolve(strict=True)
+    if any(parent.name.casefold() == ".noesis" for parent in root.parents):
+        raise OSError("report would be inside another runtime store")
+
+    directory = root.parent / ".noesis-ci" / "migrations"
+    canonical = root.parent / ".noesis"
+    if not (canonical.is_dir() and root.samefile(canonical)):
+        # Several direct legacy stores can share the same parent.
+        directory = directory / "legacy" / root.name
+    marker = directory / "MIGRATED_FROM.json"
+    if marker.resolve() != marker:
+        raise OSError("redirected migration report path")
+
+    # A registry can itself point into the report tree. Its flat records
+    # can include a real process named MIGRATED_FROM. Compare physical IDs.
+    parents = [path for path in marker.parents if path.exists()]
+    for path in (root, layout.episodes_dir, layout.index_dir, *layout.process_roots()):
+        if path.exists() and any(path.samefile(parent) for parent in parents):
+            raise OSError("report would overlap runtime storage")
+    return marker
+
+
 def _write_marker(layout: NoesisPaths, result: MigrationResult) -> None:
-    marker = {
-        "migrated_at": datetime.now(timezone.utc).isoformat(),
-        "legacy_roots": list(result.legacy_roots),
-        "episodes_copied": result.episodes_copied,
-        "processes_copied": result.processes_copied,
-        "warnings": list(result.warnings),
-    }
-    atomic_write_json(layout.root / "MIGRATED_FROM.json", marker)
+    # This is an operational report. Neither migration nor recovery reads it.
+    try:
+        marker = _marker_path(layout)
+        # POSIX paths can contain undecodable bytes. Check before creating a temp file.
+        for text in (*result.legacy_roots, *result.warnings):
+            text.encode("utf-8")
+        report = {"migrated_at": datetime.now(timezone.utc).isoformat(), **result.to_dict()}
+        atomic_write_json(marker, report)
+    except (OSError, RuntimeError, UnicodeError) as exc:
+        # A shared store may be writable even when its parent is not.
+        result.warnings.append(f"could not write migration report: {exc}")

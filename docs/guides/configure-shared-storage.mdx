@@ -126,7 +126,11 @@ Behavior (`noesis/infrastructure/layout_migration.py`):
 - Copies validated flat process records from legacy process directories. Stop all writers first.
 - Leaves nested records and disposable indexes in place. Check `warnings` for incomplete records, conflicting histories or nested IDs that were skipped.
 - Skips a target that already exists
-- Writes `.noesis/MIGRATED_FROM.json` (or `{layout.root}/MIGRATED_FROM.json`)
+- Writes the latest migration report to `.noesis-ci/migrations/MIGRATED_FROM.json` beside the physical `.noesis/` directory. For a direct legacy store such as `team/alpha/episodes/`, the report is `team/.noesis-ci/migrations/legacy/alpha/MIGRATED_FROM.json`.
+
+In the PVC example above, only `/var/noesis/.noesis` is mounted. A report under `/var/noesis/.noesis-ci` can be local to the migrating pod. Persist the command’s JSON output or share that sibling directory separately if other pods need the report.
+
+Older reports inside the store stay untouched. Update scripts that watch the old path. If the report cannot be written, the command returns a warning. Check the JSON output for the current invocation before resuming writers. A previous report can be stale.
 
 ### Pitfalls
 
