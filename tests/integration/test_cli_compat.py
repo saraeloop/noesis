@@ -57,6 +57,13 @@ class CLICompatibility(unittest.TestCase):
         self.assertFalse(summary["flags"]["intuition"])
         self.assertIn("metrics", summary)
 
+    def test_version_and_usage(self):
+        version = json.loads(self.cli("version", "--json"))["noesis"]
+        self.assertEqual(self.cli("--version").strip(), f"Noesis {version}")
+        for args in (("veiw",), ("view",), ("--bad",), ("artifacts", "verify", "--bad")):
+            with self.subTest(args=args):
+                self.assertEqual(self.cli(*args, status=2), "")
+
     def test_invalid_invocation_never_calls_flow(self):
         self.cli("solve", "flow.py", "task", "--tags", "[]", status=2)
         self.cli("solve", "flow.py", status=2)
