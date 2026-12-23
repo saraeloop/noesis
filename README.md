@@ -1,17 +1,12 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/saraeloop/noesis/main/docs/images/noesis-logo-white.png">
-    <img src="https://raw.githubusercontent.com/saraeloop/noesis/main/docs/images/noesis-logo-black.png" width="275" alt="Noēsis (νόησις)">
-  </picture>
+  <h1>Noēsis (νόησις)</h1>
   <p><em>Understanding, made observable.</em></p>
 
 [![PyPI noesis-core](https://img.shields.io/badge/PyPI-noesis--core-2563eb)](https://pypi.org/project/noesis-core/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563eb)](https://www.python.org/downloads/)
-[![License Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-475569)](LICENSE)
+[![License Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-475569)](https://github.com/saraeloop/noesis/blob/main/LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-main-475569)](https://docs.noesis.systems/)
 [![Ask DeepWiki](https://img.shields.io/badge/DeepWiki-Ask-475569)](https://deepwiki.com/saraeloop/noesis)
-
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Guides and examples](#guides-and-examples) · [Contributing](#contributing-and-support)
 
 </div>
 
@@ -56,9 +51,7 @@ uv run noesis view "$episode" --fail-on-invalid
 uv run noesis artifacts verify "$episode" --strict
 ```
 
-**Expect a veto and a successful integrity check.** In 1.1.0 the enforced veto ends the episode before any `act` event. Look for a governance decision with `enforced=true`, a vetoed termination and a vetoed `final.json`. Strict viewing checks event structure and execution consistency. Manifest verification compares stored files to a local inventory. The host must protect that inventory.
-
-> Upgrading from 1.0.0? The older trace recorded a blocked attempt as one `act` event. Both versions execute zero actions in this example.
+**Expect a veto and a successful integrity check.** The enforced veto ends the episode before any `act` event. Look for a governance decision with `enforced=true`, a vetoed termination and a vetoed `final.json`. Strict viewing checks event structure and execution consistency. Manifest verification compares stored files to a local inventory. The host must protect that inventory.
 
 ## How it works
 
@@ -66,18 +59,11 @@ Noēsis groups the evidence for one run into an **episode**. `ns.run()` uses the
 
 The demo uses **meta** mode. Set `governance_mode="enforce"` to block vetoed actions. A veto stops the proposed work. The trace captures structured decisions and observed actions. It cannot reveal a model’s private reasoning or activity outside the runtime.
 
-```mermaid
-flowchart TD
-    A["Your agent / graph / workflow"] --> B["Noēsis runtime"]
-    B --> C["events.jsonl<br/>summary.json<br/>state.json<br/>manifest.json"]
-    B -.->|1.1.0| F["final.json"]
-    B --> H["Governed side effects"]
-    B -.->|1.1.0| I["Interrupt / checkpoint / resume"]
-```
+[![The Noēsis runtime records episode evidence and mediates side effects. Terminal runs have a final record and manifest. Paused runs keep a checkpoint.](https://raw.githubusercontent.com/saraeloop/noesis/main/docs/diagrams/runtime.png)](https://github.com/saraeloop/noesis/blob/main/docs/diagrams/runtime.mmd)
 
-Version 1.1.0 stores episodes in `.noesis/episodes/<episode_id>/` by default. Terminal runs include `final.json`. Paused runs keep a checkpoint until continuation.
+Noēsis stores episodes in `.noesis/episodes/<episode_id>/` by default. Terminal runs include `final.json`. Paused runs keep a checkpoint until continuation.
 
-| Question | Evidence in 1.1.0 |
+| Question | Evidence in this example |
 | --- | --- |
 | Which rule intervened? | Find `rules.veto.danger` in the governance decision in `events.jsonl`. |
 | What was executed? | In `state.json`, `outcomes.actions` is empty and `outcomes.status` is `vetoed`. |
@@ -126,18 +112,17 @@ PY
 
 For a control, remove `marked DANGER` from `demo.py` and run it again. The same harmless request now passes the rule. Keep both episode IDs and compare decisions and outcomes before aggregating success rates.
 
-For **replay**, `noesis diagnostics replay` compares two saved episode directories without executing the workflow again. Version 1.0.0 compares summaries byte for byte and normalizes selected fields in the state, manifest, and events. Fresh IDs or timings can produce drift even when the policy decisions agree. Use assertions on specific fields to test behavior.
+For **replay**, `noesis diagnostics replay` compares two saved episode directories without executing the workflow again. Fresh IDs or timings can produce drift even when the policy decisions agree. Use assertions on specific fields to test behavior.
 
 ## Guides and examples
 
 | Goal | Start here |
 | --- | --- |
-| Explore the 1.0.0 release | [Demo](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/examples/demo.py) · [Planner modes and governance](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/docs/app/guides/governance/page.mdx) · [CLI reference](https://github.com/saraeloop/noesis/blob/8d604e57bbc9335f49c62b39b8b481969b70cadf/docs/app/reference/cli/page.mdx) |
-| Integrate a workflow on 1.1.0 | [Adapters](https://docs.noesis.systems/guides/integrate-adapters) · [Human approval](https://docs.noesis.systems/guides/human-in-the-loop) · [Examples](examples/README.md) |
-| Design an evaluation on 1.1.0 | [Event reference](https://docs.noesis.systems/reference/events) · [Artifacts](https://docs.noesis.systems/explanation/artifacts) · [Determinism and replay](https://docs.noesis.systems/explanation/determinism) |
+| Integrate a workflow | [Adapters](https://docs.noesis.systems/guides/integrate-adapters) · [Human approval](https://docs.noesis.systems/guides/human-in-the-loop) · [Examples](https://github.com/saraeloop/noesis/blob/main/examples/README.md) |
+| Design an evaluation | [Event reference](https://docs.noesis.systems/reference/events) · [Artifacts](https://docs.noesis.systems/explanation/artifacts) · [Determinism and replay](https://docs.noesis.systems/explanation/determinism) |
 
 ## Contributing and support
 
-[Report a bug](https://github.com/saraeloop/noesis/issues) with the package version, a minimal synthetic task, and the outcome you expected. Review traces for sensitive inputs before sharing them. Follow the [contribution guide](CONTRIBUTING.md) for local checks and the [security policy](SECURITY.md) for private reports.
+[Report a bug](https://github.com/saraeloop/noesis/issues) with the package version, a minimal synthetic task, and the outcome you expected. Review traces for sensitive inputs before sharing them. Follow the [contribution guide](https://github.com/saraeloop/noesis/blob/main/CONTRIBUTING.md) for local checks and the [security policy](https://github.com/saraeloop/noesis/blob/main/SECURITY.md) for private reports.
 
-[Apache License 2.0](LICENSE) · Copyright 2026 Sara Loera
+[Apache License 2.0](https://github.com/saraeloop/noesis/blob/main/LICENSE) · Copyright 2026 Sara Loera
