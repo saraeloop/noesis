@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Protocol, Sequence
 
-DEFAULT_IGNORE: tuple[str, ...] = (".git", "__pycache__", ".venv", ".noesis")
+DEFAULT_IGNORE: tuple[str, ...] = (".git", "__pycache__", ".venv", ".noesis", ".noesis-locks")
 
 
 @dataclass(frozen=True, slots=True)

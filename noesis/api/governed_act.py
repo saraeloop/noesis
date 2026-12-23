@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from importlib import import_module
 from typing import Any, Mapping, Sequence
 
 from noesis.context import RuntimeContext
 from noesis.exceptions import NoesisVeto
+from noesis.runtime.session import NoesisSession
 
 
 def governed_act(
@@ -23,6 +25,7 @@ def governed_act(
     runtime_context: RuntimeContext
     merged_tags = tags
     determinism = None
+    session = None
     if context is None:
         session_provider = import_module("noesis").session_provider
         session = session_provider().current()
@@ -39,18 +42,19 @@ def governed_act(
 
     core_governed_act = import_module("noesis.core").governed_act
     try:
-        return core_governed_act(
-            goal=goal,
-            kind=kind,
-            payload=dict(payload),
-            seed=seed,
-            tags=dict(merged_tags) if merged_tags else None,
-            context=runtime_context,
-            provenance=dict(provenance) if provenance else None,
-            risk_tags=tuple(risk_tags) if risk_tags else None,
-            redaction=dict(redaction) if redaction else None,
-            determinism=determinism,
-        )
+        with session._lock.scoped() if isinstance(session, NoesisSession) else nullcontext():
+            return core_governed_act(
+                goal=goal,
+                kind=kind,
+                payload=dict(payload),
+                seed=seed,
+                tags=dict(merged_tags) if merged_tags else None,
+                context=runtime_context,
+                provenance=dict(provenance) if provenance else None,
+                risk_tags=tuple(risk_tags) if risk_tags else None,
+                redaction=dict(redaction) if redaction else None,
+                determinism=determinism,
+            )
     except NoesisVeto:
         raise
     except Exception as exc:  # noqa: BLE001

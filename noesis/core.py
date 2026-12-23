@@ -23,6 +23,8 @@ Architecture notes
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +39,7 @@ from .episode import EpisodeIndex
 from .domain.planner.minimal import MinimalActuator, MinimalPlanner
 from .domain.planner.meta import MetaPlanner
 from .domain.faculties.governance import GovernanceFailurePolicy, GovernanceMode, PreActGovernor
+from .infrastructure.episode_admission import admit_episode, validate_episode_layout
 from .infrastructure.state_repository import EpisodeContext, RuntimeStateRepository
 from .domain.process import ProcessKind, derive_process_identity
 from .infrastructure.snapshot import FileSystemSnapshotGateway, FileSystemSnapshotMetadataStore, UtcSnapshotClock
@@ -226,7 +229,7 @@ def _latest_event_id(run_dir: Path) -> str | None:
 
 
 def _episode_lifecycle(setup: _EpisodeRuntime) -> RunLifecycleService:
-    service = create_run_lifecycle_service(context=setup.runtime_context, workspace=setup.episode_ctx.workspace)
+    service = RunLifecycleService(layout=setup.layout, bound_run_dir=setup.ctx.run_dir)
     if setup.determinism and setup.event_id_factory:
         service.now_fn = setup.now_fn
         service.id_factory = setup.event_id_factory
@@ -383,7 +386,8 @@ def interrupt(
     app = context or get_context()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     service = create_run_lifecycle_service(context=app, workspace=workspace_path)
-    return service.interrupt(episode_id, reason=reason, caused_by=caused_by)
+    with service.admit(episode_id) as owned:
+        return owned.interrupt(episode_id, reason=reason, caused_by=caused_by)
 
 
 def checkpoint(
@@ -397,7 +401,8 @@ def checkpoint(
     app = context or get_context()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     service = create_run_lifecycle_service(context=app, workspace=workspace_path)
-    return service.checkpoint(episode_id, caused_by=caused_by).to_dict()
+    with service.admit(episode_id) as owned:
+        return owned.checkpoint(episode_id, caused_by=caused_by).to_dict()
 
 
 def resume(
@@ -412,7 +417,8 @@ def resume(
     app = context or get_context()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     service = create_run_lifecycle_service(context=app, workspace=workspace_path)
-    return service.resume(episode_id, checkpoint_id=checkpoint_id, caused_by=caused_by)
+    with service.admit(episode_id) as owned:
+        return owned.resume(episode_id, checkpoint_id=checkpoint_id, caused_by=caused_by)
 
 
 def resume_run(
@@ -431,11 +437,25 @@ def resume_run(
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     verify_specs = normalize_verify(verify)
     service = create_run_lifecycle_service(context=app, workspace=workspace_path)
+    with service.admit(episode_id) as owned:
+        return _continue_episode(
+            service=owned, episode_id=episode_id, checkpoint_id=checkpoint_id, using=using,
+            caused_by=caused_by, app=app, workspace_path=workspace_path,
+            verify_specs=verify_specs, determinism=determinism,
+        )
+
+
+def _continue_episode(
+    *, service: RunLifecycleService, episode_id: str, checkpoint_id: str,
+    using: GraphSource | None, caused_by: str | None, app: RuntimeContext,
+    workspace_path: Path | None, verify_specs: VerifyInput, determinism: "_DeterminismConfig | None",
+) -> str:
     checkpoint = service.load_checkpoint_for_resume(
         episode_id,
         checkpoint_id=checkpoint_id,
     )
     setup = _bootstrap_resumed_episode(
+        lifecycle=service,
         event_offset=checkpoint.event_offset,
         episode_id=episode_id,
         context=app,
@@ -499,32 +519,32 @@ def prepare_file_command(
     task: str, *, request_factory: Callable[[str], ToolInvocationInput], context: RuntimeContext,
 ) -> str:
     """Enter the canonical runner with one approval-gated subprocess proposal."""
-    setup = _bootstrap_episode(
+    with _bootstrap_episode(
         task=task, seed=0, tags=None, raw_using_label="core.minimal",
         adapter_label="adapter:core.minimal", context=context, workspace=None,
         verify=(), intuition=False, determinism=None,
-    )
-    run_dir = setup.ctx.run_dir
-    bindings = build_tool_invocation_actuation_bindings(
-        request_factory=request_factory,
-        run_dir=run_dir,
-        ports=ToolRuntimeBridgePorts(
-            prepared_repository=FilePreparedInvocationRepository(run_dir=run_dir),
-            approval_repository=FileApprovalDecisionRepository(run_dir=run_dir),
-            idempotency_store=FileIdempotencyStore(run_dir=run_dir),
-            dispatch=SubprocessToolInvocationAdapter(),
-            normalizer=FileCommandNormalizer(),
-            authenticator=PassthroughAuthenticator(),
-            authorizer=AllowAllAuthorizer(),
-            preflight=FileCommandPreflight(),
-        ),
-        run_lifecycle=create_run_lifecycle_service(context=context, workspace=None),
-        now_fn=setup.now_fn,
-        id_factory=setup.event_id_factory or uuid4,
-    )
-    return _run_episode(
-        setup=setup, task=task, seed=0, tags=None, using=None, actuation_bindings=bindings,
-    )
+    ) as setup:
+        run_dir = setup.ctx.run_dir
+        bindings = build_tool_invocation_actuation_bindings(
+            request_factory=request_factory,
+            run_dir=run_dir,
+            ports=ToolRuntimeBridgePorts(
+                prepared_repository=FilePreparedInvocationRepository(run_dir=run_dir),
+                approval_repository=FileApprovalDecisionRepository(run_dir=run_dir),
+                idempotency_store=FileIdempotencyStore(run_dir=run_dir),
+                dispatch=SubprocessToolInvocationAdapter(),
+                normalizer=FileCommandNormalizer(),
+                authenticator=PassthroughAuthenticator(),
+                authorizer=AllowAllAuthorizer(),
+                preflight=FileCommandPreflight(),
+            ),
+            run_lifecycle=_episode_lifecycle(setup),
+            now_fn=setup.now_fn,
+            id_factory=setup.event_id_factory or uuid4,
+        )
+        return _run_episode(
+            setup=setup, task=task, seed=0, tags=None, using=None, actuation_bindings=bindings,
+        )
 
 
 def _resume_tool_invocation_bindings(
@@ -595,7 +615,7 @@ def governed_act(
     payload_dict = dict(payload)
     adapter_label = _resolve_governed_adapter_label(kind, payload_dict)
     raw_using_label = adapter_label
-    setup = _bootstrap_episode(
+    with _bootstrap_episode(
         task=goal,
         seed=seed,
         tags=tags_dict,
@@ -606,42 +626,42 @@ def governed_act(
         verify=(),
         intuition=False,
         determinism=determinism,
-    )
-    executor = _resolve_governed_executor(kind)
-    actuation_bindings = build_governed_actuation_bindings(
-        kind=kind,
-        payload=payload_dict,
-        tool_label=_resolve_governed_tool_label(kind, payload_dict, adapter_label),
-        executor=executor,
-        state_hash_resolver=lambda: _governed_state_hash(setup.ctx.run_dir),
-        provenance=provenance,
-        risk_tags=risk_tags,
-        redaction=redaction,
-    )
-    actuator = actuation_bindings.actuator
-    if not isinstance(actuator, GovernedActionActuator):
-        raise TypeError("governed_act requires GovernedActionActuator bindings")
-
-    _ = _run_episode(
-        setup=setup,
-        task=goal,
-        seed=seed,
-        tags=tags_dict,
-        using=None,
-        actuation_bindings=actuation_bindings,
-    )
-    status, summary = _read_state_outcome(setup.ctx.run_dir)
-    if status == "ok":
-        return actuator.result
-    if status in {"vetoed", "partial", "paused", "interrupted"}:
-        raise _build_veto_exception(
-            run_dir=setup.ctx.run_dir,
+    ) as setup:
+        executor = _resolve_governed_executor(kind)
+        actuation_bindings = build_governed_actuation_bindings(
             kind=kind,
-            fallback_summary=summary,
+            payload=payload_dict,
+            tool_label=_resolve_governed_tool_label(kind, payload_dict, adapter_label),
+            executor=executor,
+            state_hash_resolver=lambda: _governed_state_hash(setup.ctx.run_dir),
+            provenance=provenance,
+            risk_tags=risk_tags,
+            redaction=redaction,
         )
-    if actuator.error is not None:
-        raise actuator.error
-    raise RuntimeError(summary or "governed action failed")
+        actuator = actuation_bindings.actuator
+        if not isinstance(actuator, GovernedActionActuator):
+            raise TypeError("governed_act requires GovernedActionActuator bindings")
+
+        _ = _run_episode(
+            setup=setup,
+            task=goal,
+            seed=seed,
+            tags=tags_dict,
+            using=None,
+            actuation_bindings=actuation_bindings,
+        )
+        status, summary = _read_state_outcome(setup.ctx.run_dir)
+        if status == "ok":
+            return actuator.result
+        if status in {"vetoed", "partial", "paused", "interrupted"}:
+            raise _build_veto_exception(
+                run_dir=setup.ctx.run_dir,
+                kind=kind,
+                fallback_summary=summary,
+            )
+        if actuator.error is not None:
+            raise actuator.error
+        raise RuntimeError(summary or "governed action failed")
 
 
 def solve(
@@ -947,6 +967,7 @@ def _finalize_episode(
     )
 
 
+@contextmanager
 def _bootstrap_episode(
     *,
     task: str,
@@ -960,87 +981,89 @@ def _bootstrap_episode(
     intuition: bool | Intuition,
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
-) -> _EpisodeRuntime:
+) -> Iterator[_EpisodeRuntime]:
     config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
     cfg = config_port.get()
     port_versions = context.list_ports()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     layout_port = context.require("layout", "layout/1.0")
     layout = layout_port.resolve(workspace=workspace_path, runs_dir=cfg.runs_dir)
+    validate_episode_layout(layout)
     layout_port.ensure(layout)
-    runs_dir = str(layout.episodes_dir)
     ids = _mint_episode_ids(seed, determinism)
-    run_dir = begin_episode(runs_dir, ids.episode_id)
-    run_clock, now_fn = _init_clock(determinism)
-    ctx = _EpCtx(ids=ids, run_dir=run_dir, started_at=now_fn())
-    intuition_impl, intuition_enabled = _normalize_intuition(cfg.intuition_mode, intuition)
-    verify_specs = normalize_verify(verify)
-    workspace_identity_path = workspace_path or Path(cfg.runs_dir).expanduser().resolve().parent
-    identity = derive_process_identity(workspace_identity=str(workspace_identity_path), process_name=process_name)
-    factory = context.require("process_registry_factory", "process_registry_factory/1.0")
-    process_service = ProcessRegistryService(factory.create(layout))
-    process_record = process_service.get_or_create(identity, kind="oneshot")
-    process_record = process_service.start_run(process_record.process_id, run_id=ids.episode_id)
+    with admit_episode(layout, ids.episode_id, fresh=True) as directory:
+        run_dir = begin_episode(str(directory.parent), ids.episode_id, retries=0)
+        run_clock, now_fn = _init_clock(determinism)
+        ctx = _EpCtx(ids=ids, run_dir=run_dir, started_at=now_fn())
+        intuition_impl, intuition_enabled = _normalize_intuition(cfg.intuition_mode, intuition)
+        verify_specs = normalize_verify(verify)
+        workspace_identity_path = workspace_path or Path(cfg.runs_dir).expanduser().resolve().parent
+        identity = derive_process_identity(workspace_identity=str(workspace_identity_path), process_name=process_name)
+        factory = context.require("process_registry_factory", "process_registry_factory/1.0")
+        process_service = ProcessRegistryService(factory.create(layout))
+        process_record = process_service.get_or_create(identity, kind="oneshot")
+        process_record = process_service.start_run(process_record.process_id, run_id=ids.episode_id)
 
-    episode_ctx = EpisodeContext(
-        run_dir=ctx.run_dir,
-        episode_id=ctx.episode_id,
-        seed=seed,
-        task=task,
-        tags=tags or {},
-        adapter_label=adapter_label,
-        started_at=ctx.started_at,
-        process_id=process_record.process_id,
-        process_name=process_record.process_name,
-        process_kind=process_record.kind,
-        process_run_index=process_record.run_index,
-        workspace=workspace_path,
-        verify=verify_specs,
-        intuition_mode=cfg.intuition_mode,
-        prompt_provenance_enabled=cfg.prompt_provenance_enabled,
-        prompt_provenance_mode=cfg.prompt_provenance_mode,
-    )
-    episode_ctx.prompt_recorder = PromptRecorder.from_context(episode_ctx)
-    state_repo = RuntimeStateRepository(context=episode_ctx)
-    state_path = ctx.run_dir / "state.json"
+        episode_ctx = EpisodeContext(
+            run_dir=ctx.run_dir,
+            episode_id=ctx.episode_id,
+            seed=seed,
+            task=task,
+            tags=tags or {},
+            adapter_label=adapter_label,
+            started_at=ctx.started_at,
+            process_id=process_record.process_id,
+            process_name=process_record.process_name,
+            process_kind=process_record.kind,
+            process_run_index=process_record.run_index,
+            workspace=workspace_path,
+            verify=verify_specs,
+            intuition_mode=cfg.intuition_mode,
+            prompt_provenance_enabled=cfg.prompt_provenance_enabled,
+            prompt_provenance_mode=cfg.prompt_provenance_mode,
+        )
+        episode_ctx.prompt_recorder = PromptRecorder.from_context(episode_ctx)
+        state_repo = RuntimeStateRepository(context=episode_ctx)
+        state_path = ctx.run_dir / "state.json"
 
-    event_id_factory = determinism.rng.event_id_factory(ids.directive_namespace) if determinism else None
-    using_norm = normalize_using(raw_using_label)
-    start_payload = {"task": task, "seed": seed, "using": using_norm.display if using_norm else raw_using_label}
-    _start_event(
-        ctx.run_dir,
-        ctx.episode_id,
-        start_payload,
-        now_fn=lambda: ctx.started_at,
-        id_factory=event_id_factory,
-    )
+        event_id_factory = determinism.rng.event_id_factory(ids.directive_namespace) if determinism else None
+        using_norm = normalize_using(raw_using_label)
+        start_payload = {"task": task, "seed": seed, "using": using_norm.display if using_norm else raw_using_label}
+        _start_event(
+            ctx.run_dir,
+            ctx.episode_id,
+            start_payload,
+            now_fn=lambda: ctx.started_at,
+            id_factory=event_id_factory,
+        )
 
-    return _EpisodeRuntime(
-        cfg=cfg,
-        port_versions=port_versions,
-        layout=layout,
-        ctx=ctx,
-        episode_ctx=episode_ctx,
-        state_repo=state_repo,
-        state_path=state_path,
-        adapter_label=adapter_label,
-        raw_using_label=raw_using_label,
-        process_id=process_record.process_id,
-        process_name=process_record.process_name,
-        process_kind=process_record.kind,
-        process_run_index=process_record.run_index,
-        determinism=determinism,
-        now_fn=now_fn,
-        run_clock=run_clock,
-        event_id_factory=event_id_factory,
-        intuition_impl=intuition_impl,
-        intuition_enabled=intuition_enabled,
-        runtime_context=context,
-    )
+        yield _EpisodeRuntime(
+            cfg=cfg,
+            port_versions=port_versions,
+            layout=layout,
+            ctx=ctx,
+            episode_ctx=episode_ctx,
+            state_repo=state_repo,
+            state_path=state_path,
+            adapter_label=adapter_label,
+            raw_using_label=raw_using_label,
+            process_id=process_record.process_id,
+            process_name=process_record.process_name,
+            process_kind=process_record.kind,
+            process_run_index=process_record.run_index,
+            determinism=determinism,
+            now_fn=now_fn,
+            run_clock=run_clock,
+            event_id_factory=event_id_factory,
+            intuition_impl=intuition_impl,
+            intuition_enabled=intuition_enabled,
+            runtime_context=context,
+        )
 
 
 def _bootstrap_resumed_episode(
     *,
+    lifecycle: RunLifecycleService,
     event_offset: int,
     episode_id: str,
     context: RuntimeContext,
@@ -1054,10 +1077,11 @@ def _bootstrap_resumed_episode(
     port_versions = context.list_ports()
     workspace_path = workspace.expanduser().resolve() if workspace is not None else None
     layout_port = context.require("layout", "layout/1.0")
-    layout = layout_port.resolve(workspace=workspace_path, runs_dir=cfg.runs_dir)
+    # A config change during checkpoint validation cannot redirect completion.
+    layout = lifecycle.layout
+    validate_episode_layout(layout)
     layout_port.ensure(layout)
 
-    lifecycle = create_run_lifecycle_service(context=context, workspace=workspace_path)
     run_dir = lifecycle.resolve_run_dir(episode_id)
 
     ids = EpisodeIds.from_episode(episode_id)
@@ -1242,10 +1266,7 @@ def _run_episode(
             if result.pending_checkpoint is None and actuation_bindings is not None:
                 actuator = actuation_bindings.actuator
                 if isinstance(actuator, ToolContractContinuationActuator) and actuator.pause_required:
-                    lifecycle = create_run_lifecycle_service(
-                        context=setup.runtime_context,
-                        workspace=setup.episode_ctx.workspace,
-                    )
+                    lifecycle = _episode_lifecycle(setup)
                     interrupt_id = lifecycle.interrupt(
                         setup.ctx.episode_id,
                         reason=result.outcome.summary,
@@ -1324,7 +1345,7 @@ def _run_impl(
         raw_using_label = _safe_using_label(using) if using is not None else "core.null"
     adapter_label = f"adapter:{raw_using_label}"
 
-    setup = _bootstrap_episode(
+    with _bootstrap_episode(
         task=task,
         seed=seed,
         tags=tags,
@@ -1336,9 +1357,8 @@ def _run_impl(
         intuition=intuition,
         determinism=determinism,
         process_name=process_name,
-    )
-
-    return _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=using)
+    ) as setup:
+        return _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=using)
 
 
 async def _run_episode_async(
@@ -1585,7 +1605,7 @@ async def _run_impl_async(
         raw_using_label = _safe_using_label(using) if using is not None else "core.null"
     adapter_label = f"adapter:{raw_using_label}"
 
-    setup = _bootstrap_episode(
+    with _bootstrap_episode(
         task=task,
         seed=seed,
         tags=tags,
@@ -1597,9 +1617,8 @@ async def _run_impl_async(
         intuition=intuition,
         determinism=determinism,
         process_name=process_name,
-    )
-
-    return await _run_episode_async(setup=setup, task=task, seed=seed, tags=tags, using=using)
+    ) as setup:
+        return await _run_episode_async(setup=setup, task=task, seed=seed, tags=tags, using=using)
 
 
 def run_graph(

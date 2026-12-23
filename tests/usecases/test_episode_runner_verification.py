@@ -153,7 +153,7 @@ def test_summary_verification_unverified(tmp_path: Path) -> None:
     assert verification["passed"] is None
     assert verification["snapshots"] is None
     assert verification["workspace_diff"] is None
-    assert verification["policy"]["ignore"] == [".git", "__pycache__", ".venv", ".noesis"]
+    assert verification["policy"]["ignore"] == [".git", "__pycache__", ".venv", ".noesis", ".noesis-locks"]
 
 
 def test_summary_verification_success(tmp_path: Path) -> None:
