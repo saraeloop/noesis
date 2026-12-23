@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial, partialmethod
 from typing import Any, Callable, Optional, Sequence
 import inspect
 
@@ -40,6 +41,52 @@ def _map_input(
     if handoff:
         receipt.update(handoff.references())
     return payload, {"x-direction-handoff": receipt}
+
+
+def _reject_awaitable(value: Any) -> None:
+    if not inspect.isawaitable(value):
+        return
+    # A wrapper may already have started work. Never drive, cancel or retry it.
+    if inspect.iscoroutine(value) and inspect.getcoroutinestate(value) == inspect.CORO_CREATED:
+        value.close()
+    raise TypeError(
+        "Synchronous execution received an awaitable. Use solve_async for a new async run. "
+        "Check for effects before retrying."
+    )
+
+
+def _unwrap_entry(target: Any) -> Any:
+    """Unwrap standard method descriptors without running user binding code."""
+    while isinstance(target, (staticmethod, classmethod, partial, partialmethod)):
+        target = target.func if isinstance(target, (partial, partialmethod)) else target.__func__
+    return target
+
+
+def validate_sync_graph(graph: Any) -> None:
+    """Reject known async entry points without binding descriptors or invoking the graph."""
+    if inspect.isfunction(type(graph).__getattribute__):
+        return  # A custom lookup may replace even a declared method.
+    for name in ("invoke", "run"):
+        try:
+            target = inspect.getattr_static(graph, name)
+        except AttributeError:
+            if inspect.getattr_static(type(graph), "__getattr__", None) is not None:
+                return  # A proxy can supply a higher-priority method at invocation.
+            continue
+        break
+    else:
+        if not callable(graph):
+            _reject_awaitable(graph)  # A factory may itself return a coroutine.
+            return
+        target = graph
+
+    target = _unwrap_entry(target)
+    call = inspect.getattr_static(type(target), "__call__", None)
+    if inspect.iscoroutinefunction(target) or inspect.iscoroutinefunction(_unwrap_entry(call)):
+        raise TypeError(
+            "Expected a synchronous graph. Use solve_async for a new async run. "
+            "resume_run requires a synchronous graph."
+        )
 
 
 def _invoke_graph(graph: Any, payload: Any) -> Any:
@@ -82,6 +129,7 @@ class AdapterActuator(Actuator):
         status = "ok"
         try:
             result = _invoke_graph(self.graph, payload)
+            _reject_awaitable(result)
             summary = str(result)[:EXCERPT_OUT_LEN]
             reasons.append("adapter_ok")
         except Exception as exc:  # noqa: BLE001

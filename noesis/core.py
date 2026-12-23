@@ -215,6 +215,16 @@ def _load_graph(source: GraphSource) -> Any:
     return load_graph(source)
 
 
+def _load_sync_graph(source: GraphSource) -> Any:
+    from noesis.infrastructure.episode.adapter_actuator import validate_sync_graph
+
+    graph = _load_graph(source)
+    if graph is None:
+        raise TypeError("Graph factory returned None")
+    validate_sync_graph(graph)
+    return graph
+
+
 def _workspace_identity(workspace: Path | str | None) -> str:
     if workspace is None:
         return str(Path.cwd().resolve())
@@ -450,10 +460,14 @@ def _continue_episode(
     using: GraphSource | None, caused_by: str | None, app: RuntimeContext,
     workspace_path: Path | None, verify_specs: VerifyInput, determinism: "_DeterminismConfig | None",
 ) -> str:
-    checkpoint = service.load_checkpoint_for_resume(
-        episode_id,
-        checkpoint_id=checkpoint_id,
-    )
+    if using is None:
+        checkpoint = service.load_checkpoint_for_resume(episode_id, checkpoint_id=checkpoint_id)
+    else:
+        # Graph resolution can run user factory code. Check the transition and
+        # parent before loading it, then revalidate at the actual resume append.
+        _, checkpoint, _ = service.validate_resume(
+            episode_id, checkpoint_id=checkpoint_id, caused_by=caused_by,
+        )
     setup = _bootstrap_resumed_episode(
         lifecycle=service,
         event_offset=checkpoint.event_offset,
@@ -490,6 +504,8 @@ def _continue_episode(
         # Remain paused at the original checkpoint. Entering the runner would
         # append run.resume and replace the state bound to that checkpoint.
         return episode_id
+    # Validate the selected adapter under admission before consuming the checkpoint.
+    graph = _load_sync_graph(using) if using is not None else None
     if determinism and actuation_bindings is None:
         service = _episode_lifecycle(setup)
     resume_event_id = service.resume(
@@ -509,7 +525,7 @@ def _continue_episode(
         task=setup.episode_ctx.task,
         seed=setup.episode_ctx.seed,
         tags=dict(setup.episode_ctx.tags),
-        using=using,
+        using=graph,
         resume_anchor=anchor,
         actuation_bindings=actuation_bindings,
     )
@@ -753,6 +769,7 @@ class _EpisodeRuntime:
     intuition_impl: Intuition
     intuition_enabled: bool
     runtime_context: RuntimeContext
+    sync_graph: Any = None
 
 
 def _mint_episode_ids(seed: int, determinism: "_DeterminismConfig | None") -> EpisodeIds:
@@ -981,6 +998,7 @@ def _bootstrap_episode(
     intuition: bool | Intuition,
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
+    sync_using: GraphSource | None = None,
 ) -> Iterator[_EpisodeRuntime]:
     config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
     cfg = config_port.get()
@@ -992,6 +1010,8 @@ def _bootstrap_episode(
     layout_port.ensure(layout)
     ids = _mint_episode_ids(seed, determinism)
     with admit_episode(layout, ids.episode_id, fresh=True) as directory:
+        # Keep factories inside admission, but reject async graphs before allocating a run.
+        graph = _load_sync_graph(sync_using) if sync_using is not None else None
         run_dir = begin_episode(str(directory.parent), ids.episode_id, retries=0)
         run_clock, now_fn = _init_clock(determinism)
         ctx = _EpCtx(ids=ids, run_dir=run_dir, started_at=now_fn())
@@ -1058,6 +1078,7 @@ def _bootstrap_episode(
             intuition_impl=intuition_impl,
             intuition_enabled=intuition_enabled,
             runtime_context=context,
+            sync_graph=graph,
         )
 
 
@@ -1205,8 +1226,7 @@ def _run_episode(
         else:
             from noesis.infrastructure.episode.adapter_actuator import AdapterActuator
 
-            graph = _load_graph(using)
-            actuator = AdapterActuator(graph=graph, tool_label=setup.adapter_label)
+            actuator = AdapterActuator(graph=using, tool_label=setup.adapter_label)
 
         snapshot_writer = SnapshotArtifactWriter(
             gateway=FileSystemSnapshotGateway(),
@@ -1357,8 +1377,9 @@ def _run_impl(
         intuition=intuition,
         determinism=determinism,
         process_name=process_name,
+        sync_using=using,
     ) as setup:
-        return _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=using)
+        return _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=setup.sync_graph)
 
 
 async def _run_episode_async(
