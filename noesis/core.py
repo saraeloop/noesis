@@ -24,6 +24,7 @@ Architecture notes
 from __future__ import annotations
 
 from contextlib import contextmanager
+from copy import deepcopy
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -627,7 +628,7 @@ def governed_act(
     """
     app = context or get_context()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
-    tags_dict = dict(tags or {})
+    tags_dict = deepcopy(tags or {})
     payload_dict = dict(payload)
     adapter_label = _resolve_governed_adapter_label(kind, payload_dict)
     raw_using_label = adapter_label
@@ -1357,6 +1358,7 @@ def _run_impl(
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
 ) -> str:
+    tags = deepcopy(tags)
     minimal_mode = using is None
     raw_using_label: Optional[str]
     if minimal_mode:
@@ -1618,6 +1620,7 @@ async def _run_impl_async(
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
 ) -> str:
+    tags = deepcopy(tags)
     minimal_mode = using is None
     raw_using_label: Optional[str]
     if minimal_mode:

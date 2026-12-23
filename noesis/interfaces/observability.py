@@ -176,8 +176,21 @@ class RuntimeEventBus(EventBus):
         candidate_id = action.extensions.get("x-action_candidate_id") if action.extensions else None
         if candidate_id and caused_by is None:
             raise ValueError("action_candidate_id requires explicit caused_by for act lineage")
-        metrics = metrics or self._instant_metric(CognitiveVerb.ACT)
-        action.timestamp = metrics.completed_at.isoformat()
+        # The producer owns completion time. Emission may be delayed.
+        metrics = action._timing or metrics
+        if not action.timestamp:
+            raise ValueError("cannot emit an action without a completion timestamp")
+        completed = datetime.fromisoformat(action.timestamp)
+        if metrics is None:
+            metrics = CognitiveMetrics(started_at=completed, completed_at=completed, duration_ms=0.0)
+        elif metrics.completed_at != completed:
+            # Older callers pass timing only at emission. Preserve their
+            # measured interval anchored to the recorded completion.
+            metrics = CognitiveMetrics(
+                started_at=completed - (metrics.completed_at - metrics.started_at),
+                completed_at=completed,
+                duration_ms=metrics.duration_ms,
+            )
         payload = self._action_payload(
             action=action,
             action_candidate_id=candidate_id,
@@ -202,27 +215,16 @@ class RuntimeEventBus(EventBus):
         action_candidate_id: str | None,
         step_status: StepStatus | str | None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "action_id": action.id,
-            "kind": action.kind,
-            "tool": action.tool,
-            "input_excerpt": action.input_excerpt,
-            "outcome": action.result_status,
-            "result_status": action.result_status,
-        }
+        payload = action.to_dict()
+        payload["action_id"] = payload.pop("id")
+        payload.pop("timestamp", None)  # Supplied by the event envelope.
+        payload["outcome"] = action.result_status
         if action_candidate_id:
             payload["action_candidate_id"] = action_candidate_id
-        if action.step_id:
-            payload["step_id"] = action.step_id
         if step_status is not None:
             payload["step_status"] = (
                 step_status.value if isinstance(step_status, StepStatus) else str(step_status)
             )
-        if action.provenance:
-            payload["provenance"] = action.provenance.to_dict()
-        if action.result_artifacts:
-            payload["result_artifacts"] = [artifact.to_dict() for artifact in action.result_artifacts]
-        payload.update({key: value for key, value in action.extensions.items() if key.startswith("x-")})
         return payload
 
     def emit_reflect(

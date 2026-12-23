@@ -8,12 +8,11 @@ pure and side-effect free.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Protocol, Sequence, TYPE_CHECKING
-import itertools
 import json
 
+from noesis.runtime.plan_projection import parse_step_record
 from noesis.runtime.serialization import atomic_write_json
 from noesis.domain.artifacts.immutability import ArtifactWriteMode
 from noesis.runtime.artifacts.immutability import default_artifact_guard
@@ -25,10 +24,9 @@ from noesis.domain.state import (
     ActionRecord,
     NoesisState,
     OutcomeStatus,
-    PlanKind,
+    MemoryFact,
     PlanStep,
     Provenance,
-    StepStatus,
     create_state,
 )
 from noesis.domain.verification import Assertion
@@ -145,14 +143,15 @@ def _rehydrate_state(*, payload: dict[str, object], context: EpisodeContext) -> 
     process = process_payload if isinstance(process_payload, dict) else {}
 
     task = str(goal.get("task") or context.task)
-    seed = int(episode.get("seed")) if isinstance(episode.get("seed"), int) else context.seed
+    stored_seed = episode.get("seed")
+    seed = stored_seed if isinstance(stored_seed, int) else context.seed
     started_at = str(episode.get("started_at") or context.started_at)
     tags = episode.get("tags")
     state_tags = dict(tags) if isinstance(tags, dict) else dict(context.tags)
     context_adapter = context.adapter_label.strip() if isinstance(context.adapter_label, str) else ""
     persisted_using = episode.get("using")
     persisted_adapter = persisted_using.strip() if isinstance(persisted_using, str) else ""
-    adapter_label = context_adapter or persisted_adapter
+    adapter_label = persisted_adapter or context_adapter
     intuition_mode = _parse_intuition_mode(episode.get("intuition_mode"), fallback=context.intuition_mode)
 
     process_id = str(process.get("id")) if isinstance(process.get("id"), str) else context.process_id
@@ -180,22 +179,20 @@ def _rehydrate_state(*, payload: dict[str, object], context: EpisodeContext) -> 
         steps: list[PlanStep] = []
         if isinstance(raw_steps, list):
             for index, item in enumerate(raw_steps, start=1):
-                if not isinstance(item, dict):
-                    continue
-                steps.append(_parse_plan_step(item, index=index))
+                step = parse_step_record(item, index=index)
+                if step is not None:
+                    steps.append(step)
         rationale = plan_payload.get("rationale")
         source = plan_payload.get("source")
-        if steps:
-            state.set_plan(
-                steps=steps,
-                rationale=str(rationale) if isinstance(rationale, str) else None,
-                source=str(source) if isinstance(source, str) else None,
-                updated_at=(
-                    str(plan_payload.get("updated_at"))
-                    if isinstance(plan_payload.get("updated_at"), str)
-                    else None
-                ),
-            )
+        # set_plan describes a new planning decision and would invent a
+        # completion time for a sparse historical record.
+        state.plan_steps = steps
+        state.plan_rationale = rationale if isinstance(rationale, str) else None
+        if isinstance(source, str):
+            state.plan_source = source
+        updated_at = plan_payload.get("updated_at")
+        state.plan_updated_at = updated_at if isinstance(updated_at, str) else None
+        state._plan_extensions = _extensions(plan_payload)
 
     beliefs_payload = payload.get("beliefs")
     if isinstance(beliefs_payload, list):
@@ -203,6 +200,17 @@ def _rehydrate_state(*, payload: dict[str, object], context: EpisodeContext) -> 
 
     memory_payload = payload.get("memory")
     if isinstance(memory_payload, dict):
+        facts = memory_payload.get("facts")
+        if isinstance(facts, list):
+            for fact in facts:
+                if not isinstance(fact, dict) or not {"type", "key", "value"} <= fact.keys():
+                    continue
+                state.add_memory_fact(MemoryFact(
+                    type=fact["type"], key=fact["key"], value=fact["value"],
+                    timestamp=fact.get("timestamp"), ttl_sec=fact.get("ttl_sec"),
+                    provenance=_parse_provenance(fact.get("provenance")),
+                    extensions=_extensions(fact),
+                ))
         scratchpad = memory_payload.get("scratchpad")
         if isinstance(scratchpad, str):
             state.scratchpad = scratchpad
@@ -228,7 +236,9 @@ def _rehydrate_state(*, payload: dict[str, object], context: EpisodeContext) -> 
                 if parsed is not None:
                     actions.append(parsed)
             state.actions = actions
-            state._action_counter = itertools.count(len(actions) + 1)
+            # Historical IDs are opaque, and need not be contiguous.
+            state._action_counter = len(actions)
+            state._restored_ids = frozenset(action.id for action in actions)
 
     links_payload = payload.get("links")
     if isinstance(links_payload, dict):
@@ -247,29 +257,23 @@ def _parse_intuition_mode(raw: object, *, fallback: IntuitionMode) -> IntuitionM
     return fallback
 
 
-def _parse_plan_step(payload: dict[str, object], *, index: int) -> PlanStep:
-    raw_kind = payload.get("kind")
-    raw_status = payload.get("status")
-    kind = PlanKind.DEFAULT
-    status = StepStatus.PENDING
-    if isinstance(raw_kind, str):
-        try:
-            kind = PlanKind(raw_kind)
-        except ValueError:
-            kind = PlanKind.DEFAULT
-    if isinstance(raw_status, str):
-        try:
-            status = StepStatus(raw_status)
-        except ValueError:
-            status = StepStatus.PENDING
-    step_id = payload.get("id")
-    description = payload.get("description")
-    return PlanStep(
-        id=str(step_id) if isinstance(step_id, str) and step_id else f"step-{index}",
-        kind=kind,
-        description=str(description) if isinstance(description, str) else "",
-        status=status,
+def _extensions(payload: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in payload.items() if key.startswith("x-")}
+
+
+def _parse_provenance(raw: object) -> Provenance | None:
+    if not isinstance(raw, dict) or not isinstance(raw.get("source"), str):
+        return None
+    evidence = raw.get("evidence_ids")
+    provenance = Provenance(
+        source=raw["source"],
+        evidence_ids=list(evidence) if isinstance(evidence, list) else [],
+        policy_id=raw.get("policy_id"),
+        adapter_id=raw.get("adapter_id"),
+        extensions=_extensions(raw),
     )
+    provenance._present = frozenset(raw)
+    return provenance
 
 
 def _parse_outcome_status(raw: object) -> OutcomeStatus:
@@ -289,17 +293,11 @@ def _parse_action_record(payload: dict[str, object]) -> ActionRecord | None:
     tool = payload.get("tool")
     input_excerpt = payload.get("input_excerpt")
     result_status = payload.get("result_status")
-    if not all(isinstance(value, str) for value in (action_id, kind, tool, input_excerpt, result_status)):
+    if not (
+        isinstance(action_id, str) and isinstance(kind, str) and isinstance(tool, str)
+        and isinstance(input_excerpt, str) and isinstance(result_status, str)
+    ):
         return None
-
-    provenance = payload.get("provenance")
-    provenance_value = None
-    if isinstance(provenance, dict):
-        source = provenance.get("source")
-        if isinstance(source, str):
-            evidence_ids = provenance.get("evidence_ids")
-            evidence = [str(item) for item in evidence_ids] if isinstance(evidence_ids, list) else []
-            provenance_value = Provenance(source=source, evidence_ids=evidence)
 
     artifacts: list[ActionArtifact] = []
     artifacts_payload = payload.get("result_artifacts")
@@ -315,25 +313,24 @@ def _parse_action_record(payload: dict[str, object]) -> ActionRecord | None:
                 ActionArtifact(
                     type=artifact_type,
                     uri=uri,
+                    extensions=_extensions(item),
                     sha256=str(item.get("sha256")) if isinstance(item.get("sha256"), str) else None,
                 )
             )
 
     step_id = payload.get("step_id")
     timestamp = payload.get("timestamp")
-    resolved_timestamp = (
-        str(timestamp)
-        if isinstance(timestamp, str)
-        else datetime.now(timezone.utc).isoformat()
-    )
-    return ActionRecord(
+    action = ActionRecord(
         id=action_id,
         kind=kind,
         tool=tool,
         input_excerpt=input_excerpt,
         result_status=result_status,
-        timestamp=resolved_timestamp,
+        timestamp=timestamp if isinstance(timestamp, str) else None,
         step_id=str(step_id) if isinstance(step_id, str) else None,
-        provenance=provenance_value,
+        provenance=_parse_provenance(payload.get("provenance")),
+        extensions=_extensions(payload),
         result_artifacts=artifacts,
     )
+    action._present = frozenset(payload)
+    return action

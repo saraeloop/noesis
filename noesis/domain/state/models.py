@@ -10,8 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, TYPE_CHECKING
-import itertools
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, TYPE_CHECKING
+
+from .cognitive import CognitiveMetrics
 
 if TYPE_CHECKING:
     from noesis.domain.faculties.intuition import IntuitionMode
@@ -73,13 +74,16 @@ class Provenance:
     adapter_id: Optional[str] = None
     extensions: Dict[str, Any] = field(default_factory=dict)
 
+    # Explicit empty collections in restored evidence differ from absent keys.
+    _present: frozenset[str] = field(default_factory=frozenset, init=False, repr=False, compare=False)
+
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"source": self.source}
-        if self.evidence_ids:
+        if self.evidence_ids or "evidence_ids" in self._present:
             payload["evidence_ids"] = list(self.evidence_ids)
-        if self.policy_id:
+        if self.policy_id is not None:
             payload["policy_id"] = self.policy_id
-        if self.adapter_id:
+        if self.adapter_id is not None:
             payload["adapter_id"] = self.adapter_id
         payload.update({k: v for k, v in self.extensions.items() if k.startswith("x-")})
         return payload
@@ -97,6 +101,9 @@ class PlanStep:
     outputs: Dict[str, Any] = field(default_factory=dict)
     extensions: Dict[str, Any] = field(default_factory=dict)
 
+    # Explicit empty collections in restored evidence differ from absent keys.
+    _present: frozenset[str] = field(default_factory=frozenset, init=False, repr=False, compare=False)
+
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "id": self.id,
@@ -104,13 +111,13 @@ class PlanStep:
             "description": self.description,
             "status": self.status.value,
         }
-        if self.rationale:
+        if self.rationale is not None:
             payload["rationale"] = self.rationale
-        if self.depends_on:
+        if self.depends_on or "depends_on" in self._present:
             payload["depends_on"] = list(dict.fromkeys(self.depends_on))
-        if self.inputs:
+        if self.inputs or "inputs" in self._present:
             payload["inputs"] = self.inputs
-        if self.outputs:
+        if self.outputs or "outputs" in self._present:
             payload["outputs"] = self.outputs
         payload.update({k: v for k, v in self.extensions.items() if k.startswith("x-")})
         return payload
@@ -121,7 +128,7 @@ class MemoryFact:
     type: str
     key: str
     value: Any
-    timestamp: str = field(default_factory=_now_iso)
+    timestamp: str | None = field(default_factory=_now_iso)
     ttl_sec: Optional[int] = None
     provenance: Optional[Provenance] = None
     extensions: Dict[str, Any] = field(default_factory=dict)
@@ -131,7 +138,7 @@ class MemoryFact:
             "type": self.type,
             "key": self.key,
             "value": self.value,
-            "timestamp": self.timestamp,
+            **({"timestamp": self.timestamp} if self.timestamp is not None else {}),
         }
         if self.ttl_sec is not None:
             payload["ttl_sec"] = int(self.ttl_sec)
@@ -150,7 +157,7 @@ class ActionArtifact:
 
     def to_dict(self) -> Dict[str, Any]:
         payload = {"type": self.type, "uri": self.uri}
-        if self.sha256:
+        if self.sha256 is not None:
             payload["sha256"] = self.sha256
         payload.update({k: v for k, v in self.extensions.items() if k.startswith("x-")})
         return payload
@@ -163,11 +170,16 @@ class ActionRecord:
     tool: str
     input_excerpt: str
     result_status: str
-    timestamp: str = field(default_factory=_now_iso)
+    timestamp: str | None = field(default_factory=_now_iso)
     step_id: Optional[str] = None
     provenance: Optional[Provenance] = None
     result_artifacts: List[ActionArtifact] = field(default_factory=list)
     extensions: Dict[str, Any] = field(default_factory=dict)
+
+    _timing: CognitiveMetrics | None = field(default=None, repr=False, compare=False, kw_only=True)
+
+    # Explicit empty collections in restored evidence differ from absent keys.
+    _present: frozenset[str] = field(default_factory=frozenset, init=False, repr=False, compare=False)
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -176,13 +188,13 @@ class ActionRecord:
             "tool": self.tool,
             "input_excerpt": self.input_excerpt,
             "result_status": self.result_status,
-            "timestamp": self.timestamp,
+            **({"timestamp": self.timestamp} if self.timestamp is not None else {}),
         }
-        if self.step_id:
+        if self.step_id is not None:
             payload["step_id"] = self.step_id
         if self.provenance:
             payload["provenance"] = self.provenance.to_dict()
-        if self.result_artifacts:
+        if self.result_artifacts or "result_artifacts" in self._present:
             payload["result_artifacts"] = [artifact.to_dict() for artifact in self.result_artifacts]
         payload.update({k: v for k, v in self.extensions.items() if k.startswith("x-")})
         return payload
@@ -204,7 +216,8 @@ class NoesisState:
     plan_steps: List[PlanStep] = field(default_factory=list)
     plan_rationale: Optional[str] = None
     plan_source: str = "planner"
-    plan_updated_at: str = field(default_factory=_now_iso)
+    plan_updated_at: str | None = field(default_factory=_now_iso)
+    _plan_extensions: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     beliefs: List[Dict[str, Any]] = field(default_factory=list)
     memory_facts: List[MemoryFact] = field(default_factory=list)
     scratchpad: str = ""
@@ -213,7 +226,11 @@ class NoesisState:
     outcome_metrics: Dict[str, Any] = field(default_factory=dict)
     actions: List[ActionRecord] = field(default_factory=list)
     links: Dict[str, str] = field(default_factory=dict)
-    _action_counter: itertools.count = field(default_factory=lambda: itertools.count(1), init=False, repr=False)
+    _action_timing: Callable[[], CognitiveMetrics] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _action_counter: int = field(default=0, init=False, repr=False)
+    _restored_ids: frozenset[str] = field(default_factory=frozenset, init=False, repr=False)
 
     def set_plan(
         self,
@@ -222,6 +239,7 @@ class NoesisState:
         source: Optional[str] = None,
         updated_at: Optional[str] = None,
     ) -> None:
+        self._plan_extensions.clear()
         self.plan_steps = [step for step in steps]
         self.plan_rationale = rationale
         if source:
@@ -255,8 +273,12 @@ class NoesisState:
         provenance: Optional[Provenance] = None,
         result_artifacts: Optional[Sequence[ActionArtifact | Dict[str, Any]]] = None,
         extensions: Optional[Dict[str, Any]] = None,
+        metrics: CognitiveMetrics | None = None,
     ) -> ActionRecord:
-        action_id = f"act-{next(self._action_counter)}"
+        self._action_counter += 1
+        while f"act-{self._action_counter}" in self._restored_ids:
+            self._action_counter += 1
+        action_id = f"act-{self._action_counter}"
         artifacts: List[ActionArtifact] = []
         for item in result_artifacts or ():
             if isinstance(item, ActionArtifact):
@@ -266,7 +288,10 @@ class NoesisState:
         prov_obj = provenance
         if provenance and not isinstance(provenance, Provenance):
             prov_obj = Provenance(**provenance)
+        timing = metrics or (self._action_timing() if self._action_timing else None)
         action = ActionRecord(
+            timestamp=timing.completed_at.isoformat() if timing else _now_iso(),
+            _timing=timing,
             id=action_id,
             kind=kind,
             tool=tool,
@@ -312,8 +337,9 @@ class NoesisState:
             "plan": {
                 "steps": [step.to_dict() for step in self.plan_steps],
                 "source": self.plan_source,
-                "updated_at": self.plan_updated_at,
-                **({"rationale": self.plan_rationale} if self.plan_rationale else {}),
+                **self._plan_extensions,
+                **({"updated_at": self.plan_updated_at} if self.plan_updated_at is not None else {}),
+                **({"rationale": self.plan_rationale} if self.plan_rationale is not None else {}),
             },
             "memory": {
                 "facts": [fact.to_dict() for fact in self.memory_facts],

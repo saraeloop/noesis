@@ -8,7 +8,8 @@ validate that the persisted plan snapshot remains derivable from
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from noesis.domain.state import PlanKind, PlanStep, StepStatus
@@ -22,6 +23,7 @@ class ProjectedPlanState:
     source: str
     updated_at: str
     rationale: str | None = None
+    extensions: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the projected plan into the state.json shape."""
@@ -30,7 +32,8 @@ class ProjectedPlanState:
             "source": self.source,
             "updated_at": self.updated_at,
         }
-        if self.rationale:
+        payload.update(self.extensions)
+        if self.rationale is not None:
             payload["rationale"] = self.rationale
         return payload
 
@@ -40,7 +43,8 @@ def project_plan_state(events: Sequence[Mapping[str, object]]) -> ProjectedPlanS
     latest_plan_index = -1
     latest_plan_event: Mapping[str, object] | None = None
     for index, event in enumerate(events):
-        if event.get("phase") == "plan":
+        payload = event.get("payload")
+        if event.get("phase") == "plan" and isinstance(payload, Mapping) and not payload.get("synthetic"):
             latest_plan_index = index
             latest_plan_event = event
     if latest_plan_event is None:
@@ -59,6 +63,7 @@ def project_plan_state(events: Sequence[Mapping[str, object]]) -> ProjectedPlanS
         source=_string_value(payload.get("source")) or _string_value(latest_plan_event.get("agent_id")) or "system",
         updated_at=_string_value(latest_plan_event.get("timestamp")) or "",
         rationale=_optional_string(payload.get("rationale")),
+        extensions={k: deepcopy(v) for k, v in payload.items() if k.startswith("x-")},
     )
     for event in events[latest_plan_index + 1 :]:
         _apply_plan_step_status(projection.steps, event)
@@ -68,8 +73,8 @@ def project_plan_state(events: Sequence[Mapping[str, object]]) -> ProjectedPlanS
 def _project_plan_steps(payload: Mapping[str, object]) -> list[PlanStep]:
     step_records = payload.get("step_records")
     if isinstance(step_records, Sequence) and not isinstance(step_records, (str, bytes, bytearray)):
-        steps = [_parse_step_record(item, index=index) for index, item in enumerate(step_records, start=1)]
-        return [step for step in steps if step is not None]
+        records = (parse_step_record(item, index=index) for index, item in enumerate(step_records, start=1))
+        return [step for step in records if step is not None]
 
     legacy_steps = payload.get("steps")
     if not isinstance(legacy_steps, Sequence) or isinstance(legacy_steps, (str, bytes, bytearray)):
@@ -82,7 +87,7 @@ def _project_plan_steps(payload: Mapping[str, object]) -> list[PlanStep]:
     return steps
 
 
-def _parse_step_record(payload: object, *, index: int) -> PlanStep | None:
+def parse_step_record(payload: object, *, index: int) -> PlanStep | None:
     if not isinstance(payload, Mapping):
         return None
 
@@ -96,20 +101,21 @@ def _parse_step_record(payload: object, *, index: int) -> PlanStep | None:
         rationale=_optional_string(payload.get("rationale")),
     )
 
+    step._present = frozenset(payload)
     depends_on = payload.get("depends_on")
     if isinstance(depends_on, Sequence) and not isinstance(depends_on, (str, bytes, bytearray)):
         step.depends_on = [str(item) for item in depends_on if isinstance(item, str)]
 
     inputs = payload.get("inputs")
     if isinstance(inputs, Mapping):
-        step.inputs = dict(inputs)
+        step.inputs = deepcopy(dict(inputs))
 
     outputs = payload.get("outputs")
     if isinstance(outputs, Mapping):
-        step.outputs = dict(outputs)
+        step.outputs = deepcopy(dict(outputs))
 
     step.extensions = {
-        str(key): value
+        str(key): deepcopy(value)
         for key, value in payload.items()
         if isinstance(key, str) and key.startswith("x-")
     }
@@ -131,7 +137,7 @@ def _apply_plan_step_status(steps: Sequence[PlanStep], event: Mapping[str, objec
     if event.get("phase") != "act":
         return
     payload = event.get("payload")
-    if not isinstance(payload, Mapping):
+    if not isinstance(payload, Mapping) or payload.get("synthetic"):
         return
     step_id = _string_value(payload.get("step_id"))
     step_status = _string_value(payload.get("step_status"))

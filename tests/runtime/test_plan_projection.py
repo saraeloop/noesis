@@ -116,3 +116,67 @@ def test_project_plan_state_preserves_pending_steps_without_step_status_evidence
     act_event = next(event for event in events if event.get("phase") == "act")
     assert "step_status" not in act_event["payload"]
     assert projected.to_dict() == _read_state_plan(context.run_dir)
+
+
+def test_action_completion_is_owned_before_emission(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from noesis.domain.state import CognitiveMetrics
+    from noesis.runtime.state_projection import project_actions
+
+    runner, context = _make_runner(tmp_path, planner=MinimalPlanner(), actuator=MinimalActuator(), adapter_label="demo")
+    state = runner._deps.state_repository.init(context)
+    end = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    measured = CognitiveMetrics(started_at=end - timedelta(milliseconds=2), completed_at=end, duration_ms=2)
+    action = state.record_action(kind="adapter", tool="demo", input_excerpt="hello", result_status="ok",
+                                 metrics=measured, step_id="", extensions={"x-nested": {"flag": False}})
+    before = action.to_dict()
+    later = end + timedelta(seconds=1)
+    runner._deps.event_bus.emit_action(
+        action, metrics=CognitiveMetrics(later - timedelta(milliseconds=7), later, 7)
+    )
+    events = read_events(context.run_dir)
+    assert action.to_dict() == before
+    assert events[0]["timestamp"] == end.isoformat()
+    assert events[0]["metrics"] == measured.to_dict()
+    assert project_actions(events) == [before]
+    project_actions(events)[0]["x-nested"]["flag"] = True
+    assert not events[0]["payload"]["x-nested"]["flag"]
+
+
+def test_projection_ignores_synthetic_evidence_and_preserves_absence():
+    from noesis.runtime.state_projection import project_actions
+
+    step = {"id": "one", "kind": "act", "status": "running", "description": "do", "inputs": {}}
+    events = [
+        {"phase": "plan", "timestamp": "old", "payload": {"steps": ["plan:old"]}},
+        {"phase": "plan", "timestamp": "later", "payload": {
+            "step_records": [step], "source": "p", "x-meta": {"value": 1}
+        }},
+        {"phase": "act", "payload": {"action_id": "old", "result_status": "partial"}},
+        {"phase": "act", "payload": {"synthetic": True, "step_id": "one", "step_status": "done",
+                                      "action_id": "ignored"}},
+        {"phase": "plan", "payload": {"synthetic": True, "steps": ["plan:ignored"]}},
+    ]
+    assert project_plan_state(events).to_dict() == {
+        "steps": [step], "source": "p", "updated_at": "later", "x-meta": {"value": 1}
+    }
+    assert project_actions(events) == [{"id": "old", "result_status": "partial"}]
+
+
+def test_partial_action_error_keeps_the_emitted_prefix(tmp_path):
+    from noesis.runtime.state_projection import project_actions
+
+    class Partial:
+        def execute(self, *, plan, request, state, event_bus):
+            for index in range(2):
+                action = state.record_action(kind="adapter", tool="demo", input_excerpt="", result_status="ok")
+                if index:
+                    raise ValueError("failed before second emission")
+                event_bus.emit_action(action)
+
+    runner, context = _make_runner(tmp_path, planner=MinimalPlanner(), actuator=Partial(), adapter_label="demo")
+    result = runner.run(EpisodeRequest(goal=context.task, beliefs=(), context=context))
+    assert result.outcome.status == "error"
+    actions = result.state.to_dict()["outcomes"]["actions"]
+    assert len(actions) == 1
+    assert actions == project_actions(read_events(context.run_dir))

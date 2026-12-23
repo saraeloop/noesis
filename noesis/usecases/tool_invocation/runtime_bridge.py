@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from noesis.domain.action_candidates import ActionCandidate, RedactionSpec
 from noesis.domain.planner.interfaces import ActuationResult, Actuator, EventBus
-from noesis.domain.tool_contract.event_names import TOOL_AUTHZ_DENIED
+from noesis.domain.tool_contract.event_names import TOOL_AUTHZ_DENIED, TOOL_EXECUTION_STARTED
 from noesis.domain.state import NoesisState, PlanStep
 from noesis.domain.tool_contract import (
     ApprovalDecisionBindingError,
@@ -88,7 +88,7 @@ class ToolContractContinuationActuator(Actuator):
     ) -> ActuationResult:
         run_id = request.context.episode_id
         if self.request_factory is None:
-            return self._resume_prepared(run_id=run_id, request=request, state=state)
+            return self._resume_prepared(run_id=run_id, request=request, state=state, event_bus=event_bus)
         return self._prepare_then_continue(run_id=run_id, request=request, state=state, event_bus=event_bus)
 
     def _prepare_then_continue(
@@ -142,6 +142,7 @@ class ToolContractContinuationActuator(Actuator):
             prepared=prepared,
             request=request,
             state=state,
+            event_bus=event_bus,
             initial_cause=None,
         )
 
@@ -151,6 +152,7 @@ class ToolContractContinuationActuator(Actuator):
         run_id: str,
         request: Any,
         state: NoesisState,
+        event_bus: EventBus,
     ) -> ActuationResult:
         prepared = self.ports.prepared_repository.load_pending_for_run(run_id=run_id)
         if prepared is None or not prepared.draft_id:
@@ -159,6 +161,7 @@ class ToolContractContinuationActuator(Actuator):
             prepared=prepared,
             request=request,
             state=state,
+            event_bus=event_bus,
             initial_cause=_latest_event_id(self.run_dir),
         )
 
@@ -168,6 +171,7 @@ class ToolContractContinuationActuator(Actuator):
         prepared: PreparedToolInvocation,
         request: Any,
         state: NoesisState,
+        event_bus: EventBus,
         initial_cause: str | None,
     ) -> ActuationResult:
         recorder = RuntimeToolEventRecorder(
@@ -211,17 +215,21 @@ class ToolContractContinuationActuator(Actuator):
             return _error_result(str(exc), exc.__class__.__name__)
 
         self.result = result
-        self.dispatched_draft_id = prepared.draft_id
         self.ports.prepared_repository.save(replace(prepared, status=PreparedInvocationStatus.APPROVED))
-        step_id = state.plan_steps[-1].id if state.plan_steps else None
-        state.record_action(
-            kind=prepared.protocol.value,
-            tool=_tool_label(prepared),
-            input_excerpt=_tool_input_excerpt(prepared),
-            result_status=result.status.value,
-            step_id=step_id,
-            extensions={"x-tool_draft_id": prepared.draft_id} if prepared.draft_id else None,
-        )
+        # A returned result alone can also represent a cached replay or an
+        # idempotency conflict. Neither enters the dispatch path.
+        if recorder.execution_started:
+            self.dispatched_draft_id = prepared.draft_id
+            step_id = state.plan_steps[-1].id if state.plan_steps else None
+            action = state.record_action(
+                kind=prepared.protocol.value,
+                tool=_tool_label(prepared),
+                input_excerpt=_tool_input_excerpt(prepared),
+                result_status=result.status.value,
+                step_id=step_id,
+                extensions={"x-tool_draft_id": prepared.draft_id} if prepared.draft_id else None,
+            )
+            event_bus.emit_action(action, caused_by=_latest_event_uuid(self.run_dir))
         if result.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.REPLAYED}:
             return ActuationResult(
                 status="ok",
@@ -249,6 +257,7 @@ class RuntimeToolEventRecorder(ToolEventRecorderPort):
     now_fn: Callable[[], str] = now
     id_factory: Callable[[], UUID] = uuid4
     _last_emitted_id: str | None = None
+    execution_started: bool = False
 
     def seed(self, *, caused_by: str | None) -> None:
         self.initial_cause = None
@@ -277,6 +286,8 @@ class RuntimeToolEventRecorder(ToolEventRecorderPort):
             record["caused_by"] = caused_by
         write_event(self.run_dir, record)
         self._last_emitted_id = event_id
+        if event_name == TOOL_EXECUTION_STARTED:
+            self.execution_started = True
 
 
 @dataclass(slots=True)

@@ -179,11 +179,15 @@ def _check_published_schemas() -> None:
         mirror = SCHEMA_OUT_DIR / "event" / path.name
         if json.loads(mirror.read_text(encoding="utf-8")) != json.loads(path.read_text(encoding="utf-8")):
             raise ValueError(f"Event schema differs from {mirror}")
+    state = json.loads((BASE_DIR / "noesis/state/state.schema.json").read_text(encoding="utf-8"))
+    mirror = SCHEMA_OUT_DIR / "state" / f"{state['properties']['state_schema_version']['enum'][0]}.json"
+    if json.loads(mirror.read_text(encoding="utf-8")) != state:
+        raise ValueError(f"State schema differs from {mirror}")
     prompt = _load_yaml(BASE_DIR / "internals" / "schema" / "prompt.v1.yaml")
     mirror = SCHEMA_OUT_DIR / "prompt" / f"{prompt['$schema_version']}.json"
     if json.loads(mirror.read_text(encoding="utf-8")) != prompt:
         raise ValueError(f"Prompt schema differs from {mirror}")
-    print(f"Validated {len(published)} published schemas, runtime schemas and event/prompt mirrors", file=sys.stderr)
+    print(f"Validated {len(published)} published schemas, runtime schemas and event/state/prompt mirrors", file=sys.stderr)
 
 
 def generate_docs(check_only: bool = False) -> int:
