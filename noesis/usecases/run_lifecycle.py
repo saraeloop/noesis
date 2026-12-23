@@ -32,6 +32,7 @@ from noesis.runtime.paths import NoesisPaths, find_episode_dir, resolve_noesis_p
 from noesis.runtime.serialization import atomic_write_json, canonical_dumps
 from noesis.runtime.utils import now
 from noesis.trace.events import read_events
+from noesis.usecases.tool_invocation.recovery import RECONCILIATION, denial_checkpoints
 
 CHECKPOINTS_DIR = "checkpoints"
 CHECKPOINT_FILE = "checkpoint.json"
@@ -63,7 +64,26 @@ class RunLifecycleService:
     def admit(self, run_id: str) -> Iterator[RunLifecycleService]:
         """Bind nested operations to the directory admitted by the outer caller."""
         with admit_episode(self.layout, run_id) as directory:
+            self._check_attempts(directory)
             yield replace(self, bound_run_dir=directory)
+
+    def _check_attempts(self, directory: Path) -> None:
+        events = read_events(directory)
+        checkpoints = denial_checkpoints(events, directory.name)
+        if not checkpoints:
+            return
+        try:
+            for offset, checkpoint_id in checkpoints:
+                current = self._load_checkpoint(run_dir=directory, checkpoint_id=checkpoint_id)
+                if current.event_offset != offset or current.last_event_id != events[offset - 1]["id"]:
+                    raise CheckpointConsistencyError("Denial checkpoint anchor mismatch")
+            # Earlier pauses refer to historical state. The latest checkpoint
+            # binds live state and the entire event prefix, including prior attempts.
+            self._assert_checkpoint_consistency(run_dir=directory, checkpoint=current)
+        except (CheckpointConsistencyError, CheckpointNotFoundError) as exc:
+            raise type(exc)(f"{exc}. {RECONCILIATION}") from exc
+        except (ValueError, OSError) as exc:
+            raise CheckpointConsistencyError(f"Invalid denial checkpoint. {RECONCILIATION}") from exc
 
     def interrupt(
         self,

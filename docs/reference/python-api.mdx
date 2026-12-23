@@ -269,12 +269,20 @@ changing storage or upgrading from an older writer.
 
 A child can outlive the worker holding the lock. After an uncertain attempt,
 stop retries, check for live children and reconcile the destination independently.
-Neither lock availability nor a sealed result proves exactly one external effect.
+For prepared subprocesses, an unresolved execution start or an unsealed receipt
+blocks resume, checkpoint, interrupt and approval changes with `RunLifecycleError`.
+Only a directly linked denial with `dispatched=false`, consistent approval
+and review evidence, and a valid interruption and checkpoint can establish
+that a recorded start did not dispatch. This applies only to that attempt.
+Normal authorization checks still apply.
+Reconciliation does not authorize redispatch. A rejected awaitable can also
+represent work already in progress. Neither lock availability nor a sealed
+result proves exactly one external effect.
 The guard does not coordinate distributed hosts or mixed runtime versions.
 
 ### Common failure modes
 
-- `RunLifecycleError` reports a busy session or episode, ambiguous local storage or unavailable coordination.
+- `RunLifecycleError` reports a busy session or episode, ambiguous local storage, unavailable coordination or an unresolved execution attempt.
 - `RunSealedError`: lifecycle writes and resume attempts are rejected once `final.json` seals the run.
 - `CheckpointNotFoundError`: `resume`/`resume_run` reference a checkpoint that does not exist.
 - `MissingCausalParentError`: checkpoint/interrupt cannot anchor to a causal parent event.
