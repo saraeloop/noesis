@@ -177,6 +177,7 @@ class ActionRecord:
     extensions: Dict[str, Any] = field(default_factory=dict)
 
     _timing: CognitiveMetrics | None = field(default=None, repr=False, compare=False, kw_only=True)
+    _timing_is_explicit: bool = field(default=False, init=False, repr=False, compare=False)
 
     # Explicit empty collections in restored evidence differ from absent keys.
     _present: frozenset[str] = field(default_factory=frozenset, init=False, repr=False, compare=False)
@@ -302,6 +303,7 @@ class NoesisState:
             result_artifacts=artifacts,
             extensions=extensions or {},
         )
+        action._timing_is_explicit = metrics is not None
         self.actions.append(action)
         return action
 

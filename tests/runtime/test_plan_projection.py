@@ -2,18 +2,23 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 from noesis.domain.planner.interfaces import ActuationResult, Actuator
 from noesis.domain.planner.minimal import MinimalActuator, MinimalPlanner
-from noesis.domain.state import LineageTracker
+from noesis.domain.state import CognitiveMetrics, LineageTracker
 from noesis.infrastructure.state_repository import EpisodeContext, RuntimeStateRepository
 from noesis.interfaces.observability import RuntimeEventBus
 from noesis.runtime.clock import RuntimeClock
+from noesis.runtime.determinism import DeterministicClock
 from noesis.runtime.events_emitter import CognitiveEventEmitter
 from noesis.runtime.plan_projection import project_plan_state
+from noesis.runtime.state_projection import project_actions
 from noesis.trace.events import read_events
-from noesis.usecases.episode_runner import EpisodeDependencies, EpisodeRequest, EpisodeRunner
+from noesis.usecases.episode_runner import EpisodeDependencies, EpisodeInstrumentation, EpisodeRequest, EpisodeRunner
 
 
 @dataclass(slots=True)
@@ -42,6 +47,7 @@ def _make_runner(
     planner,
     actuator,
     adapter_label: str,
+    clock: DeterministicClock | None = None,
 ) -> tuple[EpisodeRunner, EpisodeContext]:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -54,18 +60,23 @@ def _make_runner(
         adapter_label=adapter_label,
         started_at="2025-01-01T00:00:00Z",
     )
+    emitter = CognitiveEventEmitter(run_dir=run_dir)
+    lineage = LineageTracker()
     deps = EpisodeDependencies(
         planner=planner,
         actuator=actuator,
         event_bus=RuntimeEventBus(
             context=context,
-            emitter=CognitiveEventEmitter(run_dir=run_dir),
-            lineage=LineageTracker(),
-            clock=RuntimeClock(),
+            emitter=emitter,
+            lineage=lineage,
+            clock=clock or RuntimeClock(),
         ),
         state_repository=RuntimeStateRepository(context=context),
     )
-    return EpisodeRunner(deps), context
+    if clock is None:
+        return EpisodeRunner(deps), context
+    ports = EpisodeInstrumentation(clock=clock, emitter=emitter, lineage=lineage, now=clock.now)
+    return EpisodeRunner(deps, instrumentation=ports), context
 
 
 def _read_state_plan(run_dir: Path) -> dict[str, object]:
@@ -118,11 +129,52 @@ def test_project_plan_state_preserves_pending_steps_without_step_status_evidence
     assert projected.to_dict() == _read_state_plan(context.run_dir)
 
 
-def test_action_completion_is_owned_before_emission(tmp_path):
-    from datetime import datetime, timedelta, timezone
-    from noesis.domain.state import CognitiveMetrics
-    from noesis.runtime.state_projection import project_actions
+@pytest.mark.parametrize(
+    ("measured_ms", "same_instant"),
+    [(None, False), (0, False), (1000, False), (16, True)],
+    ids=["automatic", "explicit-zero", "explicit", "equivalent-offset"],
+)
+def test_delayed_act_keeps_recorded_completion_and_measured_interval(tmp_path, measured_ms, same_instant):
+    clock = DeterministicClock(tick_ms=5)
 
+    class Delayed:
+        recorded: dict[str, object]
+
+        def execute(self, *, plan, request, state, event_bus):
+            action = state.record_action(kind="adapter", tool="demo", input_excerpt="", result_status="ok")
+            self.recorded = action.to_dict()
+            clock.now()
+            later = clock.now()
+            if measured_ms is None:
+                event_bus.emit_action(action)
+            else:
+                end = later
+                if same_instant:
+                    offset = timezone(timedelta(hours=5, minutes=30))
+                    end = datetime.fromisoformat(action.timestamp).astimezone(offset)
+                measured = CognitiveMetrics(end - timedelta(milliseconds=measured_ms), end, measured_ms)
+                event_bus.emit_action(action, metrics=measured)
+            return ActuationResult("ok", "done", {}, [], True)
+
+    actuator = Delayed()
+    runner, context = _make_runner(
+        tmp_path, planner=MinimalPlanner(), actuator=actuator, adapter_label="demo", clock=clock
+    )
+    runner.run(EpisodeRequest(goal=context.task, beliefs=(), context=context))
+    state = json.loads((context.run_dir / "state.json").read_text())
+    assert state["outcomes"]["actions"] == [actuator.recorded]
+    events = read_events(context.run_dir)
+    assert project_actions(events) == state["outcomes"]["actions"]
+    (act,) = [e for e in events if e["phase"] == "act" and not e["payload"].get("synthetic")]
+    assert act["timestamp"] == act["metrics"]["completed_at"] == actuator.recorded["timestamp"]
+    duration = clock.tick_ms if measured_ms is None else measured_ms
+    assert act["metrics"]["duration_ms"] == duration
+    assert datetime.fromisoformat(act["metrics"]["started_at"]) == (
+        datetime.fromisoformat(act["timestamp"]) - timedelta(milliseconds=duration)
+    )
+
+
+def test_action_completion_is_owned_before_emission(tmp_path):
     runner, context = _make_runner(tmp_path, planner=MinimalPlanner(), actuator=MinimalActuator(), adapter_label="demo")
     state = runner._deps.state_repository.init(context)
     end = datetime(2020, 1, 1, tzinfo=timezone.utc)
@@ -144,8 +196,6 @@ def test_action_completion_is_owned_before_emission(tmp_path):
 
 
 def test_projection_ignores_synthetic_evidence_and_preserves_absence():
-    from noesis.runtime.state_projection import project_actions
-
     step = {"id": "one", "kind": "act", "status": "running", "description": "do", "inputs": {}}
     events = [
         {"phase": "plan", "timestamp": "old", "payload": {"steps": ["plan:old"]}},
@@ -164,8 +214,6 @@ def test_projection_ignores_synthetic_evidence_and_preserves_absence():
 
 
 def test_partial_action_error_keeps_the_emitted_prefix(tmp_path):
-    from noesis.runtime.state_projection import project_actions
-
     class Partial:
         def execute(self, *, plan, request, state, event_bus):
             for index in range(2):

@@ -177,15 +177,17 @@ class RuntimeEventBus(EventBus):
         if candidate_id and caused_by is None:
             raise ValueError("action_candidate_id requires explicit caused_by for act lineage")
         # The producer owns completion time. Emission may be delayed.
-        metrics = action._timing or metrics
+        # Only an explicit recording takes precedence over measurements supplied at emission.
+        if metrics is None or action._timing_is_explicit:
+            metrics = action._timing
         if not action.timestamp:
             raise ValueError("cannot emit an action without a completion timestamp")
         completed = datetime.fromisoformat(action.timestamp)
         if metrics is None:
             metrics = CognitiveMetrics(started_at=completed, completed_at=completed, duration_ms=0.0)
-        elif metrics.completed_at != completed:
+        elif metrics.completed_at.isoformat() != action.timestamp:
             # Older callers pass timing only at emission. Preserve their
-            # measured interval anchored to the recorded completion.
+            # measured interval and the exact recorded offset, even for equal instants.
             metrics = CognitiveMetrics(
                 started_at=completed - (metrics.completed_at - metrics.started_at),
                 completed_at=completed,
