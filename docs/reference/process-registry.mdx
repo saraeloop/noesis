@@ -56,8 +56,17 @@ noesis run "Publish changelog" --process release-docs
 
 Within one registry, runs with the same workspace identity and label share one
 record. Each allocation increments a per-process `run_index` starting at `1`.
-Run index allocation is protected by a process-specific filesystem lock so
-concurrent runs receive distinct indexes.
+The filesystem registry takes a per-process lock for creation, allocation,
+heartbeat and completion. The most recent allocation owns the active slot.
+An older episode can finish and seal independently. Its heartbeat or completion
+cannot replace the newer run's status, counter or outcome. A process record
+tracks one active slot even when several episodes overlap.
+
+Use the same registry version for all writers. Drain older writers before
+upgrading. Process locks protect registry updates only. Hosts must still
+serialize decisions and resumes for each episode. Custom registry adapters
+using separate reads and writes need their own synchronization across the
+entire update.
 
 To inspect grouped runs:
 
@@ -88,14 +97,22 @@ For the canonical layout, process records live beside episode artifacts:
       manifest.json
   processes/
     index.json
+    index.lock
     <process_id>.json
     <process_id>.lock
 ```
 
-`index.json` stores process ids and a name-to-id map. Individual process JSON
-files are the source of truth for lifecycle metadata. If the index is missing
-or unreadable, the filesystem registry rebuilds it from valid process JSON
-records and ignores malformed records.
+Individual process JSON files own lifecycle metadata and counters.
+`index.json` is a disposable lookup cache. The filesystem registry lists
+valid records directly, so an incomplete index cannot hide a workflow.
+It rebuilds the cache under `index.lock` on creation or rename. Reads leave
+the cache untouched. When names collide, the single-name lookup uses the
+last ID in sorted record order. Use the full ID to select a specific process.
+
+A direct update fails if the target record is damaged. Stop writers and
+reconcile its highest allocated and reserved indexes with trusted records
+before recovery. Deleting a record can reuse a run number. Never delete a
+lock file while writers may be active.
 
 Legacy process roots are still discovered for reads during layout migration,
 but new writes use the canonical `.noesis/processes/` directory.
@@ -141,7 +158,7 @@ Episode id for the active run when one is registered.
 </ResponseField>
 
 <ResponseField name="last_run_outcome" type="string | null">
-Outcome from the most recent completed run.
+Outcome recorded by the most recent completion that still owned the active slot.
 </ResponseField>
 
 <ResponseField name="run_index" type="number" required>
