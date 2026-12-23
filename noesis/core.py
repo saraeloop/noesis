@@ -169,6 +169,7 @@ def _update_process_run_status(
             service.end_run(
                 process_id,
                 run_id=run_id,
+                run_index=setup.process_run_index,
                 outcome=outcome,
                 status=status,
             )
@@ -828,7 +829,9 @@ def _start_process_heartbeat(setup: _EpisodeRuntime) -> tuple[threading.Event | 
     def _loop() -> None:
         while not stop_event.wait(interval):
             try:
-                service.heartbeat(process_id)
+                service.heartbeat(
+                    process_id, run_id=setup.ctx.episode_id, run_index=setup.process_run_index
+                )
             except Exception:
                 pass
 
