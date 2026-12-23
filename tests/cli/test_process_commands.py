@@ -64,3 +64,22 @@ def test_processes_and_ps_filter_by_process(tmp_path, capsys) -> None:
         assert runs_code == 0
         rows = json.loads(captured.out.strip())
         assert any(row.get("episode_id") == episode_id for row in rows)
+
+
+def test_processes_reads_nested_and_legacy_without_rewriting(tmp_path, capsys) -> None:
+    from noesis.domain.process import Process
+
+    runs = tmp_path / "store"
+    canonical = runs / ".noesis" / "processes"
+    nested = canonical / "a" / "process.json"
+    legacy = runs / "processes" / "b.json"
+    for path, pid in [(nested, "a"), (legacy, "b")]:
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(Process(pid, "daily", run_index=2, next_run_index=8).to_dict()))
+    with _preserve_config():
+        ns.set(runs_dir=str(runs))
+        assert cli_main(["processes", "--process", "daily", "--json"]) == 0
+        rows = json.loads(capsys.readouterr().out)["processes"]
+    assert sorted((p["process_id"], p["next_run_index"]) for p in rows) == [("a", 8), ("b", 8)]
+    assert list(canonical.iterdir()) == [nested.parent]
+    assert list(legacy.parent.iterdir()) == [legacy]

@@ -114,8 +114,25 @@ reconcile its highest allocated and reserved indexes with trusted records
 before recovery. Deleting a record can reuse a run number. Never delete a
 lock file while writers may be active.
 
-Legacy process roots are still discovered for reads during layout migration,
-but new writes use the canonical `.noesis/processes/` directory.
+### Reading mixed layouts
+
+The filesystem registry and `noesis processes` also read
+`processes/<process_id>/process.json` and discover records under legacy
+process roots. Listing never migrates records or creates a missing registry.
+Matching flat and nested copies appear once. A canonical flat record can
+advance past a retained legacy copy only if the identity agrees and the
+new allocation respects the source's reserved run numbers.
+
+Direct lookup rejects inconsistent or incomplete copies. Listing omits
+those IDs and still shows valid peers. Inspect both locations before
+concluding that an absent ID has no history.
+
+This release still writes flat records. A nested directory for an ID,
+even an incomplete one, blocks flat writes for that ID. A legacy-only
+flat record needs the existing copy migration before new allocations.
+Stop all writers before migration. Do not move active records or lock
+files by hand. The copy command skips IDs with a nested source or target and leaves
+the process index behind. Check the migration warnings before resuming writers.
 
 ## Process Record
 

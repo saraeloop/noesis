@@ -225,7 +225,7 @@ noesis help events
 
 ## Migrate a legacy layout
 
-`noesis migrate-layout` copies episode directories and process JSON from legacy roots into the canonical `.noesis/` tree. Source files are left in place.
+`noesis migrate-layout` copies episode directories and validated flat process records from legacy roots into the canonical `.noesis/` tree. Source files are left in place.
 
 ```bash
 noesis migrate-layout --json
@@ -244,6 +244,7 @@ Constraints:
 
 - Only **directories named `ep_*`** are treated as episodes. Nested `label/ep_...` trees are not flattened.
 - Existing destination paths are skipped (no overwrite).
+- Stop writers before migration. The command skips process indexes, nested IDs and ambiguous records. Check `warnings` before resuming writers. See [Reading mixed layouts](/reference/process-registry#reading-mixed-layouts).
 - A marker file `MIGRATED_FROM.json` is written at the layout root.
 
 After migration, confirm with `noesis ps` and `noesis processes`. Full layout notes: [Configure shared episode storage](/guides/configure-shared-storage).

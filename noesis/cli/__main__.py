@@ -29,7 +29,6 @@ from noesis.cli.content.home import build_home_screen, RecentEpisode, LastEpisod
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION
 from noesis.runtime.paths import resolve_noesis_paths
 from noesis.infrastructure.layout_migration import migrate_layout
-from noesis.infrastructure.process_registry import FileProcessRegistry
 from noesis.usecases.process_registry import ProcessRegistryService
 
 
@@ -670,7 +669,8 @@ def processes(
     ctx = build_context(options, port_specs=port or [])
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
     layout = resolve_noesis_paths(workspace=None, runs_dir=ctx.config_snapshot.runs_dir)
-    registry = FileProcessRegistry(layout.processes_dir)
+    factory = ctx.runtime_context.require("process_registry_factory", "process_registry_factory/1.0")
+    registry = factory.create(layout)
     process_service = ProcessRegistryService(registry)
     records = registry.list()
     if process:

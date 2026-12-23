@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 
+from noesis.infrastructure.process_registry import INDEX_FILE_NAME, FileProcessRegistry, _has_nested_directory
 from noesis.runtime.paths import NoesisPaths
 from noesis.runtime.serialization import atomic_write_json
 
@@ -61,20 +62,33 @@ def _copy_episodes(layout: NoesisPaths, result: MigrationResult) -> None:
 
 
 def _copy_processes(layout: NoesisPaths, result: MigrationResult) -> None:
+    # Inventory before selecting a source. Traversal order cannot confer
+    # authority on one of two conflicting histories.
+    sources: dict[str, Path] = {}
     for root in layout.legacy_process_dirs:
-        if not root.exists():
+        if not root.is_dir():
             continue
         for entry in root.iterdir():
-            if entry.is_dir() or entry.suffix != ".json":
+            if entry.is_dir():
+                sources.setdefault(entry.name, entry)
+            elif entry.suffix == ".json" and entry.name != INDEX_FILE_NAME:
+                sources.setdefault(entry.stem, entry)
+    registry = FileProcessRegistry(layout.processes_dir, legacy_roots=layout.legacy_process_dirs)
+    for pid, source in sorted(sources.items()):
+        try:
+            if any(_has_nested_directory(root, pid) for root in layout.process_roots()):
+                result.warnings.append(f"skipped nested process: {pid}")
                 continue
-            target = layout.processes_dir / entry.name
+            # Validate all copies, including links and the existing target.
+            if registry.get(pid) is None:
+                continue
+            target = layout.processes_dir / source.name
             if target.exists():
                 continue
-            try:
-                shutil.copy2(entry, target)
-                result.processes_copied += 1
-            except Exception as exc:  # noqa: BLE001
-                result.warnings.append(f"process copy failed: {entry} -> {target} ({exc})")
+            shutil.copy2(source, target)
+            result.processes_copied += 1
+        except (OSError, ValueError) as exc:
+            result.warnings.append(f"process copy failed: {pid} -> {exc}")
 
 
 def _write_marker(layout: NoesisPaths, result: MigrationResult) -> None:
