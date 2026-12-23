@@ -262,7 +262,12 @@ def maybe_emit_learn_event(
     learn_home = config.learn_home.expanduser()
 
     if proposals:
-        learn_home.mkdir(parents=True, exist_ok=True)
+        # Reject unrecordable proposals before opening policy storage or
+        # applying a threshold. Preserve the empty per-episode log.
+        if cause_event_id is None:
+            ensure_learn_file(run_dir)
+            raise MissingCausalLinkError("learn persistence requires upstream event id for caused_by")
+        (learn_home / "policies").mkdir(parents=True, exist_ok=True)
         policy_snapshot = load_policy_snapshot(learn_home, policy_id)
 
         min_conf = float(config.learn_auto_apply_min_confidence)
@@ -367,8 +372,7 @@ def maybe_emit_learn_event(
     write_event(run_dir, learn_event)
 
     if proposal_dicts:
-        if not isinstance(cause_event_id, str) or not cause_event_id.strip():
-            raise MissingCausalLinkError("learn persistence requires upstream event id for caused_by")
+        assert cause_event_id is not None  # checked before scoring
         persist_episode_learning(
             run_dir,
             episode_id=episode_id,
@@ -376,7 +380,6 @@ def maybe_emit_learn_event(
             payload=payload,
             caused_by=cause_event_id,
         )
-        learn_home.mkdir(parents=True, exist_ok=True)
         update_policy_snapshot(learn_home, policy_id, proposal_dicts, gate_updates=gate_updates)
 
     return {

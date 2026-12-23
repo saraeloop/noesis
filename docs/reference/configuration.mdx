@@ -16,25 +16,38 @@ Configuration is resolved in this order (highest to lowest priority):
 
 ## Storage before first use
 
-In 1.1.2, loading configuration creates the learning directory even with
-`learn_mode="off"` or no proposals. This can happen when `ns.set()` first
-opens the default session, before it applies your overrides.
+With the default `runs_dir` of `./.noesis/episodes`, episode artifacts live
+there, process records in `./.noesis/processes/` and the episode index in
+`./.noesis/index/`. Persistent coordination locks live beside the store in
+`./.noesis-locks/episodes/`. Keep both roots writable by the host account.
+Stop writers before moving storage. Leave lock files in place.
 
-For a read-only home, set both paths to writable locations in the environment
-of every worker and CLI reader before starting Python. In Bash or Zsh, run
-these commands from the project root.
+Learning defaults to `record`. Loading configuration, calling `ns.set()`,
+disabling learning and running without proposals do not create the learning
+directory. When a proposal is recorded, its episode log is `learn.jsonl`
+inside the episode directory. Policy snapshots and gate history live under
+`learn_home/policies/`, by default `~/.noesis/state/policies/`. A pass without
+a proposal can still leave an empty episode log.
+
+For a read-only home, redirect `learn_home` to a writable location before
+recording proposals. To keep all storage under the current project, use
+these settings in each worker and CLI shell.
 
 ```bash
 export NOESIS_RUNS_DIR="$PWD/.noesis/episodes"
-export NOESIS_LEARN_HOME="$PWD/.noesis/state"
+export NOESIS_LEARN_HOME="$PWD/.noesis-ci/state"
 ```
 
-This layout puts episodes in `.noesis/episodes/`, process records in
-`.noesis/processes/`, the episode index in `.noesis/index/` and learning
-state in `.noesis/state/`. By default the learning directory is separate
-at `~/.noesis/state`. You can also set `runs_dir` and `learn_home` under
-`[noesis]` in `noesis.toml` before first use. Changing one leaves the other
-unchanged. Changing paths does not move existing records.
+You can also set `runs_dir` and `learn_home` under `[noesis]` in `noesis.toml`
+or pass them to `ns.set()` before the run. Changing one path leaves the
+other unchanged and does not move existing records. A failed learning
+write surfaces an error. There is no fallback to a different directory.
+
+`noesis diagnostics --checks learn_home` inspects the policy directory
+under the configured path without creating it. For a missing path it checks the nearest existing
+parent. A writable parent is normal before the first proposal. An unwritable
+directory produces a warning, which fails `--strict`. A file blocking the
+directory is an error. This check cannot guarantee that a future write will succeed.
 
 ## Configuration options
 
