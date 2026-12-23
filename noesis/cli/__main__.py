@@ -15,6 +15,7 @@ import typer
 
 from noesis.cli.context import GlobalOptions, build_context
 from noesis.cli.errors import EXIT_USAGE
+from noesis.cli.registry import HELP_COMMANDS, QUICK_START
 from noesis.cli.render.plain import PlainRenderer
 from noesis.cli.render.richy import RichRenderer
 from noesis.cli.theme import build_theme_tokens, outcome_badge, normalize_outcome
@@ -44,7 +45,7 @@ except Exception:  # noqa: BLE001
 
 app = typer.Typer(
     name="noesis",
-    help="Noesis CLI — run, verify, and inspect episodes.",
+    help=f"Noesis CLI — run, verify, and inspect episodes. Start with {QUICK_START}",
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -462,6 +463,7 @@ for _name, _description in _COMPAT_COMMANDS.items():
     app.command(
         _name,
         help=_description,
+        hidden=_name not in HELP_COMMANDS,
         context_settings={
             "allow_extra_args": True,
             "ignore_unknown_options": True,
@@ -471,7 +473,7 @@ for _name, _description in _COMPAT_COMMANDS.items():
     )(_compat_command)
 
 
-@app.command()
+@app.command(help=HELP_COMMANDS["run"].one_liner)
 def run(
     task: str = typer.Argument(..., help="Task prompt"),
     workspace: Optional[Path] = typer.Option(None, "--workspace", help="Workspace root for verification"),
@@ -633,7 +635,7 @@ def view(
         raise typer.Exit(code=1)
 
 
-@app.command()
+@app.command(help=HELP_COMMANDS["ps"].one_liner)
 def ps(
     limit: int = typer.Option(20, "--limit", help="Number of episodes to show"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
@@ -656,7 +658,7 @@ def ps(
     renderer.print_list(episodes, quiet=quiet)
 
 
-@app.command()
+@app.command(help=HELP_COMMANDS["processes"].one_liner)
 def processes(
     limit: int = typer.Option(20, "--limit", help="Number of processes to show"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
@@ -704,7 +706,7 @@ def processes(
     renderer.print_ps(process_rows, quiet=quiet)
 
 
-@app.command()
+@app.command(help=HELP_COMMANDS["runs"].one_liner)
 def runs(
     process: str = typer.Option(..., "--process", help="Process name or id"),
     limit: int = typer.Option(20, "--limit", help="Number of runs to show"),
@@ -930,7 +932,7 @@ def diagnostics(
         raise typer.Exit(code=exit_code)
 
 
-@app.command("migrate-layout")
+@app.command("migrate-layout", help=HELP_COMMANDS["migrate-layout"].one_liner)
 def migrate_layout_cmd(
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -1051,6 +1053,20 @@ def help(
     renderer.print_help(build_help_screen(ctx.version))
 
 
+def _command_error(message: str, args: list[str]) -> str:
+    """Suggest only visible commands, even when Typer and Click both add hints."""
+    from difflib import get_close_matches
+
+    for name in args:
+        prefix = f"No such command {name!r}."
+        if message.startswith(prefix):
+            matches = get_close_matches(name, HELP_COMMANDS)
+            if not matches:
+                return prefix
+            return prefix + " Did you mean " + ", ".join(map(repr, matches)) + "?"
+    return message
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     global _LAST_ARGV
     _LAST_ARGV = list(argv) if argv is not None else None
@@ -1089,8 +1105,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             import traceback
 
             traceback.print_exc()
-        # Some Typer/Click pairs both append the same suggestion.
-        message = re.sub(r"( Did you mean '[^']+'\?)\1$", r"\1", exc.format_message())
+        message = exc.format_message()
+        if ctx is not None and ctx.parent is None and message.startswith("No such command "):
+            message = _command_error(message, args)
         command = ctx.command_path if ctx is not None else "noesis"
         if message:
             typer.echo(f"Error: {message}", err=True)

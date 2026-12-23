@@ -161,19 +161,6 @@ def _build_explain_vm(
     # Extract risky tokens from task
     risky_tokens = _extract_risky_tokens(task)
 
-    # Build next actions
-    next_actions = []
-    if status == "vetoed":
-        next_actions = [
-            f"noesis view {episode_id}",
-            f"noesis rerun {episode_id} --audit",
-        ]
-    else:
-        next_actions = [
-            f"noesis view {episode_id}",
-            f"noesis events {episode_id}",
-        ]
-
     return ExplainVM(
         episode_id=episode_id,
         task=task,
@@ -183,7 +170,7 @@ def _build_explain_vm(
         direction_blocks=direction_blocks,
         risky_tokens=risky_tokens,
         causal_chain=causal_chain,
-        next_actions=next_actions,
+        next_actions=[f"noesis view {episode_id}", f"noesis events {episode_id}"],
     )
 
 
