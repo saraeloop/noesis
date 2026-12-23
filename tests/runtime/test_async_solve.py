@@ -116,3 +116,23 @@ def test_solve_async_records_adapter_error(tmp_path: Path) -> None:
     assert "adapter_error" in reasons
 
     _restore(original)
+
+
+def test_solve_async_explicit_context_forwards_process(tmp_path: Path) -> None:
+    session = ns.create_session()
+    session.configure(runs_dir=str(tmp_path / "runs"), learn_home=str(tmp_path / "learn"))
+    calls = []
+
+    async def inspect(task: str) -> str:
+        calls.append(task)
+        return "inspected"
+
+    for options in ({}, {"process": "named-inspection"}):
+        episode = asyncio.run(ns.solve_async(
+            "Inspect sample", using=inspect, context=session.context, intuition=False, **options,
+        ))
+        summary = ns.summary.read(episode, context=session.context)
+        assert summary["adapter_result"] == "success"
+        if options:
+            assert summary["process"]["name"] == options["process"]
+    assert calls == ["Inspect sample", "Inspect sample"]

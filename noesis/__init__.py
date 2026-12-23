@@ -279,7 +279,7 @@ async def solve_async(
             tags=tags,
             context=context,
             workspace=workspace_path,
-            process_name=process,
+            process=process,
             verify=verify_spec,
         )
     return await _current_session().solve_async(
