@@ -10,6 +10,9 @@ from noesis.cli import main
     ("argv", "expected"),
     [
         (["veiw"], "Error: No such command 'veiw'. Did you mean 'view'?\nTry 'noesis --help' for help.\n"),
+        (["neww"], "Error: No such command 'neww'.\nTry 'noesis --help' for help.\n"),
+        (["new'"], "Error: No such command \"new'\".\nTry 'noesis --help' for help.\n"),
+        (["vew"], "Error: No such command 'vew'. Did you mean 'view'?\nTry 'noesis --help' for help.\n"),
         (["view"], "Error: Missing argument 'episode_id'.\nTry 'noesis view --help' for help.\n"),
         (["view", "--bad"], "Error: No such option: --bad\nTry 'noesis view --help' for help.\n"),
     ],
