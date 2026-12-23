@@ -34,6 +34,8 @@ uv add noesis-core
 
 Prefer pip? Use `pip install noesis-core` and omit `uv run` from the commands below.
 
+By default, Noēsis writes episode, process and index data under `./.noesis/`. Loading configuration can also create `~/.noesis/state` for learning, even with learning off. To keep both locations in the project, set `NOESIS_RUNS_DIR="$PWD/.noesis/episodes"` and `NOESIS_LEARN_HOME="$PWD/.noesis/state"` with `export` before running Python or the CLI. See [storage configuration](https://docs.noesis.systems/reference/configuration#storage-before-first-use).
+
 Save this as `demo.py`. The word `DANGER` deliberately triggers a built-in policy rule.
 
 ```python
@@ -80,6 +82,12 @@ Version 1.1.0 stores episodes in `.noesis/episodes/<episode_id>/` by default. Te
 | Which rule intervened? | Find `rules.veto.danger` in the governance decision in `events.jsonl`. |
 | What was executed? | In `state.json`, `outcomes.actions` is empty and `outcomes.status` is `vetoed`. |
 | Do the saved files match the run’s manifest? | `manifest.json` lists files, sizes and SHA-256 digests. |
+
+### Before automating a workflow
+
+An episode ID identifies an attempt. The run may have paused, failed or been vetoed. Check the trace and terminal evidence before treating it as successful, and verify external changes at their destination.
+
+Use a synchronous adapter for `ns.solve` and adapter continuation. For a fresh async run, use `await ns.solve_async(...)`. The host must serialize decisions and resumes for each episode across workers. If a worker fails during dispatch, [check the external effect before any retry](https://docs.noesis.systems/guides/human-in-the-loop#recover-from-uncertain-dispatch).
 
 ### Evaluating a policy
 

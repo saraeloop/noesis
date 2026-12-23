@@ -9,7 +9,7 @@ description: "Review one prepared subprocess, record an external decision and co
 
 The trusted host is responsible for reviewer authentication, authorization and approval storage integrity. Protect the review channel, approval API, clock, runtime configuration and episode files. The application asserts the preparer's identity. The runtime does no reviewer identity lookup.
 
-**Concurrent resume is unsupported and can duplicate external effects.** The trusted host must serialize decisions and resume operations for each episode across all threads, sessions and processes. A sealed episode rejects sequential retries. That protection does not provide crash-safe exactly-once execution.
+**Concurrent resume is unsupported and can duplicate external effects.** The trusted host must serialize decisions and resume operations for each episode across all tasks, threads, sessions and processes, including workers that reach the same episode through different paths. A sealed episode rejects sequential retries. That protection does not provide crash-safe exactly-once execution.
 
 This local example uses a temporary target and a human at the terminal. The host supplies the proposal. The reviewed command receives the resolved target as its **last argument**. Arguments and file paths appear in plaintext in the review and evidence, so keep secrets out of them.
 
@@ -59,7 +59,21 @@ Consent covers one episode and prepared action. A submitted snapshot must match 
 
 A checkpoint preserves the plan and episode. Before entering continuation and again at dispatch, the runtime checks the reviewed binding, decision, expiry, governance settings, executable contents and the declared target's contents or absence. Missing or invalid authority leaves the original checkpoint untouched at entry. A late denial can create another checkpoint for the same draft. Fetch its ID with `pending_review`. A changed command or intentionally changed file baseline needs a new preparation and review.
 
-A plain governance veto creates no approvable command. The default enforced veto is terminal. With `governance_pause_on_veto=True`, resuming from the checkpoint runs governance again and can pause again. For inconsistent state, preserve the episode and [check the checkpoint](/reference/python-api#diagnose-a-rejected-checkpoint). Use `ns.resume_run` directly for prepared tools. Calling the evidence-only `ns.resume` first can consume the lifecycle transition.
+A plain governance veto creates no approvable command. The default enforced veto is terminal. With `governance_pause_on_veto=True`, resuming from the checkpoint runs governance again and can pause again. For inconsistent state, preserve the episode and [check the checkpoint](/reference/python-api#diagnose-a-rejected-checkpoint). Use `ns.resume_run` directly for prepared tools. Calling `ns.resume` first adds an extra `run.resume` event without dispatching the tool or consuming the checkpoint.
+
+## Recover from uncertain dispatch
+
+If a worker dies, times out or returns an error after `tool.execution.started`,
+stop automatic retries. A start records intent. A child may still be running,
+and a failed caller may already have changed the destination. Overlapping
+resumes can produce two effects even if the trace records one success.
+
+Keep other workers out of the episode. Preserve its files, check whether the
+worker or child is still active and reconcile the target or an independent
+destination log with the intended action. If you cannot establish what happened,
+leave the attempt unresolved for operator review. A missing success event,
+a valid manifest or a pending checkpoint alone cannot establish that a retry
+is safe.
 
 ## Verify what happened
 
