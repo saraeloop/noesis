@@ -100,9 +100,15 @@ class CLICompatibility(unittest.TestCase):
     def test_modern_envelopes(self):
         eid = json.loads(self.cli("solve", "flow.py", "test", "--no-intuition", "-j"))["episode_id"]
         self.assertEqual(json.loads(self.cli("ps", "-j"))["episodes"][0]["episode_id"], eid)
-        view = json.loads(self.cli("view", eid, "--fail-on-invalid", "-j"))
-        self.assertEqual(view["episode_id"], eid)
-        self.assertEqual(view["dashboard"]["validation_issues"], [])
+        for command in ("list", "ps"):
+            with self.subTest(command=command):
+                copied = next(word for word in self.cli(command).split() if word.startswith("ep_"))
+                self.assertEqual(copied, eid)
+                self.assertEqual(self.cli(command, "-q").strip(), eid)
+                view = json.loads(self.cli("view", copied, "--fail-on-invalid", "-j"))
+                self.assertEqual(view["episode_id"], eid)
+                self.assertEqual(view["dashboard"]["header"]["task"], "test")
+                self.assertEqual(view["dashboard"]["validation_issues"], [])
 
 
 if __name__ == "__main__":
