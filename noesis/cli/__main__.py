@@ -10,9 +10,11 @@ import re
 import sys
 from contextlib import redirect_stdout, redirect_stderr
 
+import click
 import typer
 
 from noesis.cli.context import GlobalOptions, build_context
+from noesis.cli.errors import EXIT_USAGE
 from noesis.cli.render.plain import PlainRenderer
 from noesis.cli.render.richy import RichRenderer
 from noesis.cli.theme import build_theme_tokens, outcome_badge, normalize_outcome
@@ -47,6 +49,9 @@ app = typer.Typer(
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
+
+# Newer Typer bundles Click. Its usage errors no longer subclass click.UsageError.
+_UsageError = getattr(typer, "_click", click).exceptions.UsageError
 
 _CLI_SCHEMA_VERSION = "cli/1.1"
 _CLI_COMPAT_MIN = "cli/1.0"
@@ -363,9 +368,20 @@ def _build_events_envelope(
     }
 
 
+def _show_version(value: bool) -> None:
+    if value:
+        from noesis import __version__
+
+        typer.echo(f"Noesis {__version__}")
+        raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
 def home(
     typer_ctx: typer.Context,
+    version: bool = typer.Option(
+        False, "--version", callback=_show_version, is_eager=True, help="Print the installed version and exit.",
+    ),
     compact: bool = typer.Option(False, "--compact", hidden=True),
     debug: bool = typer.Option(False, "--debug", hidden=True),
     verbose: bool = typer.Option(False, "--verbose", help="Verbose output"),
@@ -1064,6 +1080,22 @@ def main(argv: Optional[list[str]] = None) -> int:
             return result
     except typer.Exit as exc:
         return exc.exit_code
+    except _UsageError as exc:
+        ctx = exc.ctx
+        # An unknown root option can fail before Click populates params.
+        # Only accept an unparsed --debug in first position, never as task data.
+        args = sys.argv[1:] if argv is None else argv
+        if args[:1] == ["--debug"] or (ctx is not None and ctx.find_root().params.get("debug")):
+            import traceback
+
+            traceback.print_exc()
+        # Some Typer/Click pairs both append the same suggestion.
+        message = re.sub(r"( Did you mean '[^']+'\?)\1$", r"\1", exc.format_message())
+        command = ctx.command_path if ctx is not None else "noesis"
+        if message:
+            typer.echo(f"Error: {message}", err=True)
+        typer.echo(f"Try '{command} --help' for help.", err=True)
+        return EXIT_USAGE
     return 0
 
 
