@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import noesis as ns
 
-from .registry import register_commands
+from .registry import QUICK_START, register_commands
 
 
 def build_global_parser() -> argparse.ArgumentParser:
@@ -35,32 +35,16 @@ def build_global_parser() -> argparse.ArgumentParser:
 
 def build_parser(formatter_class: type[argparse.HelpFormatter]) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     global_parser = build_global_parser()
-    quick = "Quick start:\n  noesis run \"Summarize this repo\"\n  noesis solve react \"Weekly plan\"\n  noesis insight <episode_id> -j"
-    cheat = (
-        "Cheat sheet:\n"
-        "  run       baseline episode\n"
-        "  solve     adapter episode\n"
-        "  list      recent runs\n"
-        "  ps        recent episodes\n"
-        "  processes process registry\n"
-        "  show      episode summary\n"
-        "  view      timeline + governance report\n"
-        "  events    stream events\n"
-        "  insight   computed metrics snapshot\n"
-        "  artifacts verify <episode>  verify manifest integrity\n"
-        "  migrate   update deprecated shims\n"
-        "  version   CLI + core versions\n"
-        "  new       experimental scaffolder"
-    )
+    quick = f"Quick start:\n  {QUICK_START}\n  noesis ps --limit 1"
     version_line = f"Noesis {getattr(ns, '__version__', 'unknown')}"
     parser = argparse.ArgumentParser(
         prog="noesis",
         description="✨ Noēsis CLI ✨\nrun, steer, and observe agentic workflows",
         formatter_class=formatter_class,
         parents=[global_parser],
-        epilog=f"{quick}\n\n{cheat}\n\n{version_line}"
+        epilog=f"{quick}\n\n{version_line}"
     )
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     register_commands(sub, parents=[global_parser], formatter_class=formatter_class)
     return parser, global_parser
 
