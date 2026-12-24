@@ -8,7 +8,7 @@ concrete implementations or frameworks.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Mapping, Protocol, Sequence
 from uuid import UUID
 
 from ..action_candidates import ActionCandidate
@@ -151,6 +151,19 @@ class EpisodeRequest(Protocol):
 
     goal: str
     beliefs: tuple[str, ...]
-    episode_id: str
-    seed: int
-    adapter_label: str
+
+    # Consumers only read these fields. Avoid installing descriptors that
+    # would block field assignment in explicit protocol subclasses.
+    if TYPE_CHECKING:
+        @property
+        def episode_id(self) -> str: ...
+
+        @property
+        def seed(self) -> int: ...
+
+        @property
+        def adapter_label(self) -> str: ...
+    else:
+        episode_id: str
+        seed: int
+        adapter_label: str
