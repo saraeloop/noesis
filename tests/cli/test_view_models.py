@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from noesis.cli.view_models import build_episode_dashboard, build_episode_dashboard_from_payloads
 
 
@@ -24,7 +26,11 @@ def test_build_episode_dashboard_view_model(demo_run: Path) -> None:
     assert deltas == sorted(deltas)
 
 
-def test_view_model_verification_section() -> None:
+@pytest.mark.parametrize("malformed", [None, "modified", "deleted", "added"])
+def test_view_model_verification_section(malformed: str | None) -> None:
+    workspace_diff: dict[str, object] = {"added": ["config.yaml"], "modified": [], "deleted": []}
+    if malformed is not None:
+        workspace_diff[malformed] = None
     summary = {
         "episode_id": "ep_test",
         "started_at": "2025-01-01T00:00:00Z",
@@ -39,7 +45,7 @@ def test_view_model_verification_section() -> None:
             "assertions": [
                 {"name": "file_exists", "target": "config.yaml", "passed": True, "reason": None}
             ],
-            "workspace_diff": {"added": ["config.yaml"], "modified": [], "deleted": []},
+            "workspace_diff": workspace_diff,
             "error": None,
         },
     }
@@ -63,4 +69,9 @@ def test_view_model_verification_section() -> None:
     ]
     vm = build_episode_dashboard_from_payloads(summary=summary, events=events, episode_id="ep_test")
     assert vm.verification.passed is True
+    if malformed is None:
+        assert vm.verification.workspace_diff is not None
+        assert vm.verification.workspace_diff.added == ("config.yaml",)
+    else:
+        assert vm.verification.workspace_diff is None
     assert vm.execution_map.verify.status == "PASSED"

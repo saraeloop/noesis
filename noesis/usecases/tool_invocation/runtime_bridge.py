@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from noesis.domain.action_candidates import ActionCandidate, RedactionSpec
@@ -81,7 +81,7 @@ class ToolContractContinuationActuator(Actuator):
     def execute(
         self,
         *,
-        plan: list[PlanStep] | tuple[PlanStep, ...],
+        plan: Sequence[PlanStep],
         request: Any,
         state: NoesisState,
         event_bus: EventBus,
@@ -321,14 +321,15 @@ class RuntimeToolCandidateEmitter(ToolCandidateEmitterPort):
             },
             risk_tags=tuple(request.governance.tags),
         )
-        if not candidate.id:
-            candidate = candidate.with_id(str(action_candidate_uuid(self.run_id, candidate.canonical_json())))
+        if not candidate_id:
+            candidate_id = str(action_candidate_uuid(self.run_id, candidate.canonical_json()))
+            candidate = candidate.with_id(candidate_id)
         candidate_event_id = self.event_bus.emit_action_candidate(
             candidate=candidate,
             caused_by=_latest_event_uuid(self.run_dir),
         )
         self.event_recorder.seed(caused_by=str(candidate_event_id))
-        return candidate.id
+        return candidate_id
 
 
 @dataclass(slots=True)

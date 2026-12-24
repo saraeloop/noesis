@@ -13,7 +13,7 @@ from hashlib import sha256
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Mapping, Optional, Sequence
+from typing import Awaitable, Callable, Dict, Mapping, Optional, Sequence
 from uuid import UUID, uuid4
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
@@ -278,7 +278,7 @@ class EpisodeInstrumentation:
     lineage: LineageTracker
     event_history: EventHistoryPort = field(default_factory=_EventHistoryAdapter)
     prompt_recorder: PromptRecorderPort | None = None
-    now: Callable[[], datetime] = field(default_factory=lambda: datetime.now(timezone.utc))
+    now: Callable[[], datetime] = field(default=lambda: datetime.now(timezone.utc))
     event_id_factory: EventIdFactoryPort | Callable[[], UUID] = uuid4
     rng: object | None = None
     hooks: Sequence[MetaPhaseHook] = field(default_factory=lambda: (NullMetaPhaseHook(),))
@@ -386,7 +386,8 @@ class EpisodeRunner:
         workspace = request.context.workspace
         verify = request.context.verify
         verification_requested = bool(verify)
-        workspace_available = workspace is not None and self._deps.snapshot_writer is not None
+        snapshot_writer = self._deps.snapshot_writer
+        workspace_available = workspace is not None and snapshot_writer is not None
         pre_snapshot: Snapshot | None = None
         post_snapshot: Snapshot | None = None
         adapter_result: AdapterResult | None = None
@@ -401,8 +402,8 @@ class EpisodeRunner:
             )
             act_event = None
         else:
-            if workspace_available:
-                pre_snapshot = self._deps.snapshot_writer.capture_and_store(
+            if workspace is not None and snapshot_writer is not None:
+                pre_snapshot = snapshot_writer.capture_and_store(
                     phase="pre",
                     workspace=workspace,
                     run_dir=context.run_dir,
@@ -429,8 +430,8 @@ class EpisodeRunner:
                 )
                 act_event = None
             finally:
-                if workspace_available:
-                    post_snapshot = self._deps.snapshot_writer.capture_and_store(
+                if workspace is not None and snapshot_writer is not None:
+                    post_snapshot = snapshot_writer.capture_and_store(
                         phase="post",
                         workspace=workspace,
                         run_dir=context.run_dir,
@@ -527,7 +528,8 @@ class EpisodeRunner:
         workspace = request.context.workspace
         verify = request.context.verify
         verification_requested = bool(verify)
-        workspace_available = workspace is not None and self._deps.snapshot_writer is not None
+        snapshot_writer = self._deps.snapshot_writer
+        workspace_available = workspace is not None and snapshot_writer is not None
         pre_snapshot: Snapshot | None = None
         post_snapshot: Snapshot | None = None
         adapter_result: AdapterResult | None = None
@@ -542,8 +544,8 @@ class EpisodeRunner:
             )
             act_event = None
         else:
-            if workspace_available:
-                pre_snapshot = self._deps.snapshot_writer.capture_and_store(
+            if workspace is not None and snapshot_writer is not None:
+                pre_snapshot = snapshot_writer.capture_and_store(
                     phase="pre",
                     workspace=workspace,
                     run_dir=context.run_dir,
@@ -570,8 +572,8 @@ class EpisodeRunner:
                 )
                 act_event = None
             finally:
-                if workspace_available:
-                    post_snapshot = self._deps.snapshot_writer.capture_and_store(
+                if workspace is not None and snapshot_writer is not None:
+                    post_snapshot = snapshot_writer.capture_and_store(
                         phase="post",
                         workspace=workspace,
                         run_dir=context.run_dir,
@@ -1247,10 +1249,10 @@ class EpisodeRunner:
         )
         return actuation, event
 
-    async def _await_actuation(self, value: ActuationResult | object) -> ActuationResult:
+    async def _await_actuation(self, value: ActuationResult | Awaitable[ActuationResult]) -> ActuationResult:
         if inspect.isawaitable(value):
-            return await value  # type: ignore[return-value]
-        return value  # type: ignore[return-value]
+            return await value
+        return value
 
     async def _run_act_async(
         self,
@@ -1612,7 +1614,7 @@ class EpisodeRunner:
         role: str | None,
         kind: str,
         template_id: str,
-        tags: dict[str, object],
+        tags: Mapping[str, object],
         event_id: UUID | None = None,
     ) -> None:
         """Append a prompt record if provenance is enabled."""
@@ -1640,7 +1642,7 @@ class EpisodeRunner:
         recorder = getattr(context, "prompt_recorder", None) or self._prompt_recorder
         if recorder is None:
             return None
-        if not hasattr(recorder, "is_enabled") or not recorder.is_enabled():  # type: ignore[attr-defined]
+        if not hasattr(recorder, "is_enabled") or not recorder.is_enabled():
             return None
         return recorder
 
