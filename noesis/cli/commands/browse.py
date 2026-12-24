@@ -5,6 +5,7 @@ import argparse
 from typing import Any
 
 from ..context import CLIContext
+from ..terminal import display_rows
 from ..render.base import OutputRenderer
 from noesis.runtime.paths import resolve_noesis_paths
 
@@ -42,7 +43,7 @@ class BrowseCommand:
 
         # Launch the TUI
         layout = resolve_noesis_paths(workspace=None, runs_dir=ctx.config_snapshot.runs_dir)
-        run_browse(episodes, episode_roots=layout.episode_roots())
+        run_browse(display_rows(episodes, ctx.config_snapshot.runs_dir), episode_roots=layout.episode_roots())
 
         return 0
 

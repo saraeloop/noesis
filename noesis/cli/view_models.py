@@ -1,22 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
-import json
-
-from jsonschema import Draft202012Validator
+from typing import Any, Dict, List, Optional, Sequence
 
 from noesis.cli import formatters
-from noesis.cli.evidence_validation import validate_evidence
+from noesis.cli.terminal import read_terminal
+from noesis.cli.terminal import validate_payloads as _validate_payloads  # noqa: F401  (legacy validation callers)
 from noesis.cli.viewer_time import parse_iso
-from noesis.trace.schema import EVENTS_SCHEMA_VERSION, SUMMARY_SCHEMA_VERSION, events_schema_path, schema_path
-from noesis.trace.events import EVENTS_FILE
 
 from .query import (
     duration_seconds,
-    episode_status,
     iter_events,
     phase_latencies_ms,
     read_manifest,
@@ -219,7 +213,9 @@ class EpisodeDashboardVM:
 
 def _extract_governance_summary(events: Sequence[Dict[str, Any]]) -> GovernanceSummaryVM | None:
     """Extract governance summary from events."""
-    for event in events:
+    for event in reversed(events):
+        if event.get("event_type") == "run.resume":
+            break
         if event.get("phase") == "governance":
             payload = event.get("payload", {}) or {}
             decision = payload.get("decision", "")
@@ -241,7 +237,7 @@ def build_episode_dashboard(
     schema_override: Optional[str] = None,
 ) -> EpisodeDashboardVM:
     summary = read_summary(ep_dir) or {}
-    state = read_state(ep_dir) or {}
+    state = read_state(ep_dir)
     events = list(iter_events(ep_dir))
     _ = read_manifest(ep_dir)
 
@@ -249,7 +245,10 @@ def build_episode_dashboard(
     if not episode_id:
         episode_id = ep_dir.name
 
-    status = episode_status(summary, state, events)
+    status, validation_issues = read_terminal(
+        summary, events, ep_dir=ep_dir, state=state, validate=validate, schema_override=schema_override,
+        episode_id=ep_dir.name if ep_dir.name.startswith("ep_") else None,
+    )
     flags = summary.get("flags", {}) if isinstance(summary, dict) else {}
     status_text = status_label(status, governance_mode=flags.get("governance_mode"))
     started_at = summary.get("started_at") if isinstance(summary, dict) else None
@@ -281,14 +280,7 @@ def build_episode_dashboard(
     timeline_rows = _build_timeline(events, limit_timeline=limit_timeline)
     verification = build_verification_section(summary)
     verification = _apply_veto_outcome(status, verification)
-    execution_map = _build_execution_map(summary, state, events, verification)
-    validation_issues = _validate_artifacts(
-        ep_dir,
-        summary=summary,
-        events=events,
-        validate=validate,
-        schema_override=schema_override,
-    )
+    execution_map = _build_execution_map(summary, events, verification, status_text)
     suggestions = _suggestions(episode_id)
 
     return EpisodeDashboardVM(
@@ -332,7 +324,10 @@ def build_episode_dashboard_from_payloads(
         or "unknown"
     )
 
-    status = episode_status(summary_payload, state, events_payload)
+    status, validation_issues = read_terminal(
+        summary_payload, events_payload, state=state, episode_id=episode_id, validate=validate,
+        schema_override=schema_override,
+    )
     flags = summary_payload.get("flags", {}) if isinstance(summary_payload, dict) else {}
     status_text = status_label(status, governance_mode=flags.get("governance_mode"))
     started_at = summary_payload.get("started_at") if isinstance(summary_payload, dict) else None
@@ -364,13 +359,7 @@ def build_episode_dashboard_from_payloads(
     timeline_rows = _build_timeline(events_payload, limit_timeline=limit_timeline)
     verification = build_verification_section(summary_payload)
     verification = _apply_veto_outcome(status, verification)
-    execution_map = _build_execution_map(summary_payload, state, events_payload, verification)
-    validation_issues = _validate_payloads(
-        summary_payload,
-        events_payload,
-        validate=validate,
-        schema_override=schema_override,
-    )
+    execution_map = _build_execution_map(summary_payload, events_payload, verification, status_text)
     suggestions = _suggestions(resolved_id)
 
     return EpisodeDashboardVM(
@@ -566,6 +555,8 @@ def build_verification_section(summary: Dict[str, Any] | None) -> VerificationSe
 
 def _apply_veto_outcome(status: str, verification: VerificationSectionVM) -> VerificationSectionVM:
     if status != "vetoed":
+        if (verification.outcome.status or "").strip().lower() == "vetoed":
+            return replace(verification, outcome=OutcomeVM(status="error", summary=None))
         return verification
     summary = verification.outcome.summary or "Episode vetoed by governance"
     return replace(
@@ -576,7 +567,8 @@ def _apply_veto_outcome(status: str, verification: VerificationSectionVM) -> Ver
 
 def build_execution_map_from_summary(summary: Dict[str, Any] | None) -> ExecutionMapVM:
     verification = build_verification_section(summary)
-    return _build_execution_map(summary, None, None, verification)
+    status, _ = read_terminal(summary or {}, [])
+    return _build_execution_map(summary, None, verification, status_label(status))
 
 
 def _success_pct(value: Any) -> Optional[float]:
@@ -610,14 +602,14 @@ def _coerce_int(value: Any) -> Optional[int]:
 
 def _build_execution_map(
     summary: Dict[str, Any] | None,
-    state: Dict[str, Any] | None,
     events: Sequence[Dict[str, Any]] | None,
     verification: VerificationSectionVM,
+    label: str,
 ) -> ExecutionMapVM:
     observe_status = "OK" if (events or summary) else "UNKNOWN"
     act_status = _adapter_status(summary)
     verify_status = _verification_status(verification)
-    outcome_status = _outcome_status(summary, state, events, verification.outcome)
+    outcome_status = _outcome_status(label, verification.outcome)
     return ExecutionMapVM(
         observe=ExecutionPhaseVM(phase="OBSERVE", status=observe_status),
         act=ExecutionPhaseVM(phase="ACT", status=act_status),
@@ -652,14 +644,7 @@ def _verification_status(verification: VerificationSectionVM) -> str:
     return "SKIPPED"
 
 
-def _outcome_status(
-    summary: Dict[str, Any] | None,
-    state: Dict[str, Any] | None,
-    events: Sequence[Dict[str, Any]] | None,
-    outcome: OutcomeVM,
-) -> str:
-    flags = (summary or {}).get("flags", {}) if isinstance(summary, dict) else {}
-    label = status_label(episode_status(summary, state, events), governance_mode=flags.get("governance_mode"))
+def _outcome_status(label: str, outcome: OutcomeVM) -> str:
     if label == "VETOED":
         return "VETOED"
     if label == "SUCCESS":
@@ -736,122 +721,3 @@ def _parse_workspace_diff(raw: Any) -> VerificationDiffVM | None:
         modified=tuple(modified),
         deleted=tuple(deleted),
     )
-
-
-def _validate_artifacts(
-    ep_dir: Path,
-    *,
-    summary: Dict[str, Any],
-    events: Sequence[Dict[str, Any]],
-    validate: bool,
-    schema_override: Optional[str],
-) -> List[str]:
-    if not validate:
-        return []
-    if not (ep_dir / EVENTS_FILE).is_file():
-        return ["events.jsonl missing"]
-    final_path = ep_dir / "final.json"
-    final = json.loads(final_path.read_text(encoding="utf-8")) if final_path.exists() else None
-    state = read_state(ep_dir)
-    issues = []
-    if (ep_dir / "state.json").exists() and not isinstance(state, dict):
-        issues.append("state.json invalid")
-    if final_path.exists() and not isinstance(final, dict):
-        issues.append("final.json invalid")
-    if (ep_dir / "manifest.json").exists() or final_path.exists():
-        if state is None:
-            issues.append("state.json missing")
-        if final is None:
-            issues.append("final.json missing")
-    if issues:
-        return issues
-    return _validate_payloads(
-        summary, events, validate=True, schema_override=schema_override, state=state, final=final,
-    )
-
-
-def _validate_payloads(
-    summary: Dict[str, Any],
-    events: Sequence[Dict[str, Any]],
-    *,
-    validate: bool,
-    schema_override: Optional[str],
-    state: dict[str, Any] | None = None,
-    final: dict[str, Any] | None = None,
-) -> List[str]:
-    if not validate:
-        return []
-    issues = _validate_events(events, "events.jsonl")
-    if issues:
-        return issues
-    issues.extend(validate_evidence(summary, events, state=state, final=final))
-    if not summary and any(e.get("event_type") == "run.interrupt" for e in events):
-        return issues
-    if not summary:
-        issues.append("summary.json missing")
-    summary_version = summary.get("schema_version") or SUMMARY_SCHEMA_VERSION
-    if schema_override:
-        summary_version = schema_override
-    summary_label = f"summary/{summary_version}"
-
-    for field in ("schema_version", "episode_id", "started_at", "metrics"):
-        if field not in summary:
-            issues.append(_format_issue("summary.json", summary_label, f"$.{field}", "missing"))
-
-    metrics = summary.get("metrics")
-    if not isinstance(metrics, dict):
-        issues.append(_format_issue("summary.json", summary_label, "$.metrics", "expected object"))
-    else:
-        for key in ("plan_adherence", "veto_count", "tool_coverage", "success"):
-            if key not in metrics:
-                issues.append(_format_issue("summary.json", summary_label, f"$.metrics.{key}", "missing"))
-
-    return issues
-
-
-def _format_issue(file_label: str, schema_label: str, pointer: str, message: str, line: Optional[int] = None) -> str:
-    location = file_label
-    if line is not None:
-        location = f"{location}: line {line}"
-    return f"{location} schema:{schema_label} -> {pointer} {message}"
-
-
-@lru_cache(maxsize=1)
-def _events_schema() -> Dict[str, Any]:
-    path = Path(events_schema_path())
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _validate_events(events: Iterable[Dict[str, Any]], file_label: str) -> List[str]:
-    issues: List[str] = []
-    schema_label = f"events/{EVENTS_SCHEMA_VERSION}"
-    validator = Draft202012Validator(_events_schema())
-    governance = Draft202012Validator(json.loads(Path(schema_path("governance")).read_text(encoding="utf-8")))
-    for index, event in enumerate(events, start=1):
-        timestamp = parse_iso(event.get("timestamp", ""))
-        if timestamp is None or timestamp.tzinfo is None:
-            issues.append(_format_issue(file_label, schema_label, "$.timestamp", "invalid date-time", line=index))
-        if event.get("phase") == "governance":
-            payload = event.get("payload")
-            for error in governance.iter_errors(payload):
-                pointer = "$.payload" + _jsonschema_pointer(error)[1:]
-                issues.append(_format_issue(file_label, "governance", pointer, error.message, line=index))
-            if isinstance(payload, dict):
-                for key in ("decision_id", "governance_id", "rule_id", "policy_id"):
-                    if not str(payload.get(key, "")).strip():
-                        issues.append(_format_issue(file_label, "governance", f"$.payload.{key}", "empty", line=index))
-        for error in validator.iter_errors(event):
-            pointer = _jsonschema_pointer(error)
-            issues.append(_format_issue(file_label, schema_label, pointer, error.message, line=index))
-    return issues
-
-
-def _jsonschema_pointer(error: Exception) -> str:
-    path = getattr(error, "absolute_path", ())
-    pointer = "$"
-    for item in path:
-        if isinstance(item, int):
-            pointer += f"[{item}]"
-        else:
-            pointer += f".{item}"
-    return pointer

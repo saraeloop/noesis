@@ -120,8 +120,10 @@ def normalize_outcome(
     success: object | None = None,
 ) -> str | None:
     """Best-effort normalization for legacy rows without outcome."""
+    if isinstance(status, str) and status.lower() == "vetoed":
+        return "vetoed"
     if isinstance(outcome, str) and outcome:
-        return outcome
+        return "error" if outcome.strip().lower() == "vetoed" else outcome
     if isinstance(status, str) and status:
         normalized = status.strip().lower().replace(" ", "_")
         status_map = {

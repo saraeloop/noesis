@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$schema_name": "summary",
+  "$schema_version": "2.0.0",
+  "additionalProperties": true,
+  "description": "Canonical schema for summary.json.",
+  "properties": {
+    "adapter_result": {
+      "enum": [
+        "success",
+        "error",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "episode_id": {
+      "type": "string"
+    },
+    "metrics": {
+      "type": "object"
+    },
+    "outcome": {
+      "enum": [
+        "success",
+        "goal_not_achieved",
+        "success_unverified",
+        "error",
+        "vetoed"
+      ],
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "2.0.0"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "verification": {
+      "properties": {
+        "assertions": {
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {}
+            },
+            "required": [
+              "name",
+              "passed"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "passed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "policy": {
+          "properties": {
+            "ignore": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "symlinks": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ignore",
+            "symlinks"
+          ],
+          "type": "object"
+        },
+        "provided": {
+          "type": "boolean"
+        },
+        "snapshots": {
+          "properties": {
+            "post": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pre": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "workspace_diff": {
+          "properties": {
+            "added": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "deleted": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "modified": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provided",
+        "passed",
+        "assertions",
+        "workspace_diff",
+        "snapshots",
+        "policy"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "episode_id",
+    "task",
+    "started_at",
+    "metrics",
+    "adapter_result",
+    "outcome",
+    "verification"
+  ],
+  "title": "Noesis summary artifact",
+  "type": "object"
+}

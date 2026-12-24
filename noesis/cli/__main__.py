@@ -26,6 +26,7 @@ from noesis.cli.view_models import (
 )
 from noesis.cli.formatters import format_duration
 from noesis.cli.query import load_episode_dir
+from noesis.cli.terminal import display_rows
 from noesis.cli.content.home import build_home_screen, RecentEpisode, LastEpisodeInfo
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION
 from noesis.runtime.paths import resolve_noesis_paths
@@ -86,7 +87,7 @@ def _fetch_recent_episodes(ctx, *, limit: int = 5) -> list[RecentEpisode]:
         return []
 
     episodes: list[RecentEpisode] = []
-    for row in rows:
+    for row in display_rows(rows, ctx.config_snapshot.runs_dir):
         try:
             success_val = row.get("success")
             success = None
@@ -130,7 +131,9 @@ def _fetch_last_episode_info(ctx, recent: list[RecentEpisode]) -> LastEpisodeInf
     message = None
     try:
         events = list(ctx.ns.events.read(last.episode_id, context=ctx.runtime_context))
-        for evt in events:
+        for evt in reversed(events):
+            if evt.get("event_type") == "run.resume":
+                break
             payload = evt.get("payload", {}) if isinstance(evt, dict) else {}
             # Governance decisions carry veto metadata
             if evt.get("phase") == "governance":
@@ -651,6 +654,7 @@ def ps(
     episodes = _filter_runs_by_process(rows, process)
     if limit is not None:
         episodes = episodes[:limit]
+    episodes = display_rows(episodes, ctx.config_snapshot.runs_dir)
     if json_output:
         envelope = _build_ps_envelope(episodes=episodes, limit=limit)
         sys.stdout.write(json.dumps(envelope) + "\n")
@@ -745,7 +749,7 @@ def browse(
         raise typer.Exit(code=1)
     episodes = ctx.ns.list_runs(limit=50, context=ctx.runtime_context)
     layout = resolve_noesis_paths(workspace=None, runs_dir=ctx.config_snapshot.runs_dir)
-    run_browse(episodes, episode_roots=layout.episode_roots())
+    run_browse(display_rows(episodes, ctx.config_snapshot.runs_dir), episode_roots=layout.episode_roots())
 
 
 @app.command()
