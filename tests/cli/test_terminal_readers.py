@@ -102,6 +102,37 @@ def test_conflicts_never_display_a_veto(veto, change):
     assert _build_explain_vm(summary["episode_id"], **veto).status != "vetoed"
 
 
+@pytest.mark.parametrize("log", ["complete", "missing", "missing-with-state", "empty"])
+def test_legacy_view_requires_events_only_in_strict_mode(veto, tmp_path, capsys, log):
+    from noesis.cli import main
+
+    summary = veto["summary"]
+    summary.update(schema_version="1.2.0", status="vetoed")
+    for field in ("adapter_result", "outcome", "verification"):
+        del summary[field]
+    (tmp_path / "summary.json").write_text(json.dumps(summary))
+    if log == "complete":
+        (tmp_path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in veto["events"]))
+    elif log == "empty":
+        (tmp_path / "events.jsonl").write_text("")
+    elif log == "missing-with-state":
+        state = {"episode": {"id": summary["episode_id"]}, "outcomes": {"status": "vetoed"}}
+        (tmp_path / "state.json").write_text(json.dumps(state))
+
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    for strict in (False, True):
+        args = ["view", str(tmp_path), "--json"]
+        if strict:
+            args.append("--fail-on-invalid")
+        invalid = strict and log != "complete"
+        assert main(args) == (1 if invalid else 0)
+        dashboard = json.loads(capsys.readouterr().out)["dashboard"]
+        assert dashboard["header"]["status_label"] == "VETOED"
+        issue = "events.jsonl is empty" if log == "empty" else "events.jsonl missing"
+        assert dashboard["validation_issues"] == ([issue] if invalid else [])
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
 def test_summary_only_never_promotes_legacy_counts(veto):
     summary = veto["summary"]
     assert build_episode_dashboard_from_payloads(summary=summary, events=[]).header.status_label == "ERROR"

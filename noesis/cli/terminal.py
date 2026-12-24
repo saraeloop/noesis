@@ -108,6 +108,9 @@ def read_terminal(
         ))
     if version == "1.2.0":
         # This generation recorded status directly and had no adapter/verification contract.
+        if validate and not events:
+            has_log = ep_dir is not None and (ep_dir / EVENTS_FILE).is_file()
+            issues.append("events.jsonl is empty" if has_log else "events.jsonl missing")
         if status == "vetoed" and summary.get("status") != "vetoed":
             status = "unknown"
         return status, issues
