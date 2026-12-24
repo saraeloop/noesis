@@ -27,6 +27,7 @@ from uuid import UUID, uuid4
 
 from noesis.domain.state import PlanStep
 from .identifiers import GovernanceIdentifier, make_governance_identifier
+from .intuition import PolicyKind
 from .versioning import current_version, is_compatible
 
 __all__ = [
@@ -103,7 +104,7 @@ class GovernanceResult:
     message: str
     policy_id: str = "unspecified"
     policy_version: str = "0.0.0"
-    policy_kind: str = "rules"
+    policy_kind: PolicyKind = "rules"
     details: Optional[Dict[str, Any]] = None
     mode: GovernanceMode | None = None
     failure_policy: GovernanceFailurePolicy | None = None
@@ -260,7 +261,7 @@ class PreActGovernor:
 
     policy_id: str = "governance.rules"
     policy_version: str = "1.0.0"
-    policy_kind: str = "rules"
+    policy_kind: PolicyKind = "rules"
 
     def evaluate(
         self,

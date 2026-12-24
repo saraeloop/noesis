@@ -68,6 +68,7 @@ dev = [
   "build>=1.0.0",
   "ruamel.yaml>=0.18",
   "libcst>=1.8.6",
+  "types-jsonschema>=4.21",
 ]
 ui = [
   "rich>=14.2.0",
@@ -207,6 +208,14 @@ select = ["E9", "F63", "F7", "F82"]
 [tool.mypy]
 python_version = "3.11"
 # Check the typed contracts first, then widen the gate as debt is paid down.
-files = ["noesis/domain/tool_contract", "noesis/domain/faculties/versioning.py"]
+files = [
+  "noesis/domain/tool_contract",
+  "noesis/domain/faculties/versioning.py",
+  "noesis/usecases/run_lifecycle.py",
+  "noesis/usecases/episode_runner.py",
+  "noesis/cli/view_models.py",
+  "noesis/usecases/tool_invocation/runtime_bridge.py",
+  "noesis/infrastructure/tool_invocation/repositories.py",
+]
 follow_imports = "silent"
 warn_unused_ignores = true

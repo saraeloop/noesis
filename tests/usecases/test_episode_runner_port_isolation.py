@@ -7,7 +7,7 @@ from typing import Mapping
 from uuid import UUID, uuid4
 
 from noesis.domain.action_candidates import ActionCandidate
-from noesis.domain.planner.interfaces import EventBus
+from noesis.domain.planner.interfaces import EpisodeRequest as PlannerRequest, EventBus
 from noesis.domain.planner.minimal import MinimalActuator, MinimalPlanner
 from noesis.domain.state import (
     ActionRecord,
@@ -135,6 +135,29 @@ class _FakeEventBus(EventBus):
 
     def emit_reflect(self, *, success: bool, reasons: list[str], metrics=None, caused_by=None) -> None:
         _ = success, reasons, metrics, caused_by
+
+
+def test_explicit_planner_request_can_store_context_fields() -> None:
+    @dataclass
+    class Request(PlannerRequest):
+        goal: str
+        beliefs: tuple[str, ...]
+        episode_id: str
+        seed: int
+        adapter_label: str
+
+    request = Request("goal", (), "ep-test", 42, "adapter")
+    assert (request.episode_id, request.seed, request.adapter_label) == ("ep-test", 42, "adapter")
+
+
+def test_default_instrumentation_supplies_a_utc_clock() -> None:
+    instrumentation = EpisodeInstrumentation(
+        clock=_FakeClock(),
+        emitter=_FakeEmitter(),
+        lineage=LineageTracker(),
+    )
+
+    assert instrumentation.now().tzinfo is timezone.utc
 
 
 def test_episode_runner_supports_fake_ports(tmp_path: Path) -> None:
