@@ -293,6 +293,12 @@ def _normalize_actuation(result: ActuationResult) -> ActuationResult:
     return replace(result, status="error" if result.status == "ok" else result.status, success=False)
 
 
+def _failed_before_dispatch(result: ActuationResult) -> bool:
+    return result.status == "error" and (
+        "governance_failure" in result.reasons or "executor_preflight_error" in result.reasons
+    )
+
+
 def _adapter_result(result: ActuationResult, event: CognitiveEvent | None) -> AdapterResult:
     # No invocation on governance veto, pause or pre-act failure.
     if event is None:
@@ -1222,7 +1228,7 @@ class EpisodeRunner:
         if self._is_nonterminal_status(actuation.status):
             _ = self._clock.stop(token)
             return actuation, None
-        if actuation.status == "error" and "governance_failure" in actuation.reasons:
+        if _failed_before_dispatch(actuation):
             _ = self._clock.stop(token)
             return actuation, None
         if governance_result and (
@@ -1408,7 +1414,7 @@ class EpisodeRunner:
         if self._is_nonterminal_status(actuation.status):
             _ = self._clock.stop(token)
             return actuation, None
-        if actuation.status == "error" and "governance_failure" in actuation.reasons:
+        if _failed_before_dispatch(actuation):
             _ = self._clock.stop(token)
             return actuation, None
         if governance_result and (
