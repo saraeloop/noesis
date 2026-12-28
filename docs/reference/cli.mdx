@@ -1,6 +1,6 @@
 ---
 title: "CLI reference"
-description: "Command reference for the Noēsis CLI in version 1.1.0."
+description: "Command reference for the published Noēsis CLI."
 ---
 
 Install [`noesis-core`](/quickstart) with `uv add noesis-core` or `pip install noesis-core`. The command is `noesis`. In a uv project, prefix CLI commands with `uv run`.
@@ -11,7 +11,7 @@ uv run noesis --help
 ```
 
 <Note>
-Version 1.1.0 keeps `list`, `show` and `solve` for 1.0.0 scripts. No removal date is planned. Prefer `ps` and `view` for the newer JSON envelopes.
+The CLI keeps `list`, `show` and `solve` for 1.0.0 scripts. No removal date is planned. Prefer `ps` and `view` for the newer JSON envelopes.
 </Note>
 
 ## Global options
@@ -84,6 +84,14 @@ noesis run "Draft release notes" --json | jq .
 
 `--json` output includes `episode_id`, `episode_dir`, `artifacts`, `outcome`, `adapter_result`, and verification summary fields.
 
+Keep both the exit status and the JSON. A run can exit 1 and still return a valid episode ID. For example, in an empty test directory with default settings, the following command requires a file that does not exist.
+
+```bash
+noesis run "Inspect a sample task" --workspace . --verify-file-exists absent.txt --json
+```
+
+Expect a successful invocation and `outcome="goal_not_achieved"`. If you omit `--workspace .` in this example, verification reports `workspace_unavailable`. The invocation is skipped and the outcome is `error`. This combination alone cannot establish a policy veto.
+
 ### Inspect and filter episodes
 
 ```bash
@@ -110,6 +118,8 @@ noesis view ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C --json | jq .
 `view` accepts either an episode ID or an episode directory path.
 
 For a completed episode, run `noesis view <episode_id> --fail-on-invalid --json` to validate the summary and events. Validation issues appear in `dashboard.validation_issues` and cause exit code 1. Paused episodes can still lack a summary. The JSON output lists `artifacts.final` when `final.json` exists. Use manifest verification separately to check file integrity.
+
+A successful strict view means the evidence passed the requested validation. It can describe a failed goal. In 1.1.11, the dashboard header can say `SUCCESS` and the execution line can say `OUTCOME:OK` even when an assertion failed. Check the [summary and verification fields](/explanation/artifacts#summaryjson) before treating the task as successful.
 
 ### Read events
 
