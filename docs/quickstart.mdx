@@ -3,7 +3,7 @@ title: "Quickstart"
 description: "Get your first Noēsis episode running in under 5 minutes."
 ---
 
-Install **`noesis-core`** from [PyPI](https://pypi.org/project/noesis-core/), import it as **`noesis`**, and inspect a run with the **`noesis`** CLI. This example requires Python 3.11+ and no API key.
+Install **`noesis-core`** from [PyPI](https://pypi.org/project/noesis-core/), import it as **`noesis`**, and inspect a run with the **`noesis`** CLI. This example was tested on Python 3.11 and 3.12 and needs no API key.
 
 <Note>
   Noēsis is under active, research-driven development. Its architecture, public APIs, and integrations continue to evolve. Releases follow Semantic Versioning and are automatically published to PyPI after passing engineering verification. Experimental capabilities and known limitations are explicitly documented.
@@ -32,7 +32,7 @@ Install **`noesis-core`** from [PyPI](https://pypi.org/project/noesis-core/), im
 
 This example writes run data under `./.noesis/` and coordination locks under `./.noesis-locks/`. The installed Noēsis runtime needs no writable home directory for this example. Runs that record learning proposals also use `~/.noesis/state` by default. See [how to redirect storage](/reference/configuration#storage-before-first-use).
 
-Save this as `demo.py`. The built-in workflow records a local episode and prints its ID.
+Start in an empty project with the default settings. Save this as `demo.py`. The built-in workflow records a local episode. The script prints its ID. It does not generate or send a weekly update.
 
 ```python
 import noesis as ns
@@ -51,7 +51,7 @@ uv run noesis insight "$EP_ID"
 uv run noesis artifacts verify "$EP_ID" --strict
 ```
 
-The viewer shows the timeline and policy decisions. Verification checks the saved files against their manifest.
+Expect `UNVERIFIED` in the viewer because the example supplies no workspace assertions. The manifest check can still pass. It checks saved files against a local inventory. Protect that inventory separately.
 
 ## Read the results in Python
 
@@ -63,7 +63,8 @@ import sys
 import noesis as ns
 
 episode_id = sys.argv[1]
-print(ns.summary.read(episode_id)["metrics"]["success"])
+summary = ns.summary.read(episode_id)
+print(summary["adapter_result"], summary["outcome"])
 for event in ns.events.read(episode_id):
     print(event["phase"])
 PYTHON
@@ -71,21 +72,21 @@ PYTHON
 
 ## Inspect artifacts
 
-Version 1.1.0 writes this example to `.noesis/episodes/$EP_ID/` by default. Version 1.0.0 uses `runs/$EP_ID/`.
+The example prints `success success_unverified` followed by the recorded phases. Inspect `.noesis/episodes/$EP_ID/` in the same working directory.
 
 | File | Contents |
 | --- | --- |
 | `events.jsonl` | Recorded phases, decisions, and actions |
 | `state.json` | Plan and outcomes |
 | `summary.json` | Metrics and run metadata |
-| `final.json` | Terminal result in 1.1.0 |
+| `final.json` | Terminal result and verification status |
 | `manifest.json` | File sizes and hashes |
 
-Use `uv run noesis ps --limit 5` to find recent episodes on 1.1.0.
+Use `uv run noesis ps --limit 5` to find recent episodes. Use `ns.get()` in Python to inspect the active [configuration](/reference/configuration).
 
 ## Run from source
 
-The [Python API](/reference/python-api) and [CLI reference](/reference/cli) cover version 1.1.0. To try changes after that release, run from the repository.
+The [Python API](/reference/python-api) and [CLI](/reference/cli) examples above work with the published package. For development, use a separate checkout. Its behavior can differ from the installed release.
 
 ```bash
 git clone https://github.com/saraeloop/noesis.git

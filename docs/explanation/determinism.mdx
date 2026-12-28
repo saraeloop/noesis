@@ -20,35 +20,37 @@ A seed alone cannot reproduce wall-clock timings, episode IDs, or responses from
 
 ## Stricter reproducibility (clock + RNG)
 
-For replay tests, pass a fixed-step clock and a seeded random number generator to the session builder. You can also supply the timestamp used to generate the episode ID.
+For a controlled test, set the clock, random source and episode timestamp. Run this once in a fresh directory with default storage. When comparing runs, use a separate empty store for each one. These inputs can generate the same episode ID again.
 
 ```python
 from datetime import datetime, timezone
-from noesis.runtime.session import SessionBuilder
-from noesis.runtime.determinism import DeterministicClock, DeterministicRNG
+
+import noesis as ns
 
 start = datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc)
 session = (
-    SessionBuilder.from_env()
+    ns.SessionBuilder.from_env()
     .with_determinism(
-        clock=DeterministicClock(start_at=start, tick_ms=10),
-        rng=DeterministicRNG(seed=42),
+        clock=ns.DeterministicClock(start_at=start, tick_ms=10),
+        rng=ns.DeterministicRNG(seed=42),
         episode_timestamp_ms=int(start.timestamp() * 1000),
     )
     .build()
 )
-
-ep = session.run("Draft release notes", seed=42)
+episode_id = session.run("Draft release notes", seed=42, intuition=False)
+print(episode_id)
 ```
+
+The clock advances in 10 ms steps. Some recorded timestamps and generated IDs can still vary. Compare the saved artifacts with the replay command below.
 
 ## Replay and comparison
 
-Use the shipped diagnostics command to compare two episode directories:
+Set `RUN_A_DIR` and `RUN_B_DIR` to the absolute paths of two distinct episode directories, each containing its own `summary.json`. Check both paths even when the episode IDs match.
 
 ```bash
 noesis diagnostics replay \
-  ".noesis/episodes/${RUN_A:?Set RUN_A}" \
-  ".noesis/episodes/${RUN_B:?Set RUN_B}"
+  "${RUN_A_DIR:?Set RUN_A_DIR}" \
+  "${RUN_B_DIR:?Set RUN_B_DIR}"
 ```
 
 The command is backed by `noesis.diagnostics.compare_runs()` and reports `NO DRIFT` or `DRIFT detected`.
@@ -57,8 +59,8 @@ Use JSON output for CI logs or custom gates:
 
 ```bash
 noesis diagnostics replay \
-  ".noesis/episodes/${RUN_A:?Set RUN_A}" \
-  ".noesis/episodes/${RUN_B:?Set RUN_B}" \
+  "${RUN_A_DIR:?Set RUN_A_DIR}" \
+  "${RUN_B_DIR:?Set RUN_B_DIR}" \
   --json
 ```
 
@@ -116,16 +118,7 @@ The runtime derives `directive_id` and `governance_id` from content. The separat
 
 ## Advanced: canonical JSON
 
-Artifacts use canonical JSON so the same data yields the same bytes:
-
-```python
-from noesis.runtime.serialization import canonical_dumps
-
-payload = {"b": 2, "a": 1, "c": [3, 1, 2]}
-assert canonical_dumps(payload) == canonical_dumps({"c": [3, 1, 2], "a": 1, "b": 2})
-```
-
-This keeps manifest hashes and diffs stable.
+Canonical serialization gives the same bytes for equal data. Different timestamps, generated identifiers or workspace values can still change file hashes. Use the [replay comparison](#replay-and-comparison) to see which differences count as drift.
 
 ## When to use determinism
 
