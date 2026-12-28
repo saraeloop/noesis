@@ -1,12 +1,10 @@
 ---
-title: "Hello Episode: See Your Agent Think in 5 Minutes"
-description: "Run a tiny agent through Noēsis, open the artifacts, and read the timeline that shows every phase."
+title: "Hello Episode: Inspect a local adapter run"
+description: "Run a local adapter and inspect its recorded actions and workspace checks."
 slug: hello-episode
 ---
 
-You want proof that Noēsis is actually recording how your agent thinks. This quickstart runs a minimal agent once, shows where the episode lands on disk, and reads the timeline so you see observe → interpret → plan → act → reflect in a few lines of code.
-
-**Why this matters (the “wow”):** after one run you get a sealed evidence bundle you can diff, audit, and gate in CI.
+Run a local adapter, then inspect the evidence Noēsis records. The timeline shows instrumented activity. It cannot reveal private reasoning or every call inside an adapter.
 
 <Tip>
 Learning path:
@@ -24,8 +22,8 @@ Learning path:
 
 ## Prerequisites
 
-- Python 3.11+ and a [source checkout](/quickstart#run-from-source) for the development artifact layout. Run the Python commands below with `uv run` from the checkout. The [PyPI quickstart](/quickstart) uses `noesis-core` 1.0.0.
-- Optional: An OpenAI-compatible key in `OPENAI_API_KEY` if you later wire an LLM-backed adapter
+- Follow the [PyPI quickstart](/quickstart) with Python 3.11 or 3.12 in an empty project. Use the same Bash or Zsh shell throughout. In a uv project, prefix Python commands with `uv run`.
+- Save each Python block under its displayed filename.
 
 ## 1) Run your first episode (Python-first)
 
@@ -33,16 +31,15 @@ Learning path:
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import noesis as ns
 
 
-DEMO_ROOT = Path("/tmp/noesis-demo")
-
-
-def summarize_demo_files(task: str) -> str:
+def summarize_demo_files(task: str, *, root: Path) -> str:
     _ = task
-    readme = (DEMO_ROOT / "readme.txt").read_text(encoding="utf-8").strip()
-    todo = (DEMO_ROOT / "todo.txt").read_text(encoding="utf-8").strip()
+    readme = (root / "readme.txt").read_text(encoding="utf-8").strip()
+    todo = (root / "todo.txt").read_text(encoding="utf-8").strip()
     todos = [line.strip("- ").strip() for line in todo.splitlines() if line.strip().startswith("-")]
     lines = [
         "Summary:",
@@ -55,10 +52,9 @@ def summarize_demo_files(task: str) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    DEMO_ROOT.mkdir(parents=True, exist_ok=True)
-    (DEMO_ROOT / "readme.txt").write_text("Noesis demo workspace", encoding="utf-8")
-    (DEMO_ROOT / "todo.txt").write_text("TODO\n- Add a safety policy\n- Write a short summary\n", encoding="utf-8")
+def main(root: Path) -> None:
+    (root / "readme.txt").write_text("Noesis demo workspace", encoding="utf-8")
+    (root / "todo.txt").write_text("TODO\n- Add a safety policy\n- Write a short summary\n", encoding="utf-8")
 
     verify = [
         ns.file_exists("readme.txt"),
@@ -67,38 +63,36 @@ def main() -> None:
     ]
     episode_id = ns.solve(
         "Summarize the demo files and propose next actions.",
-        using=summarize_demo_files,
-        workspace=str(DEMO_ROOT),
+        using=lambda task: summarize_demo_files(task, root=root),
+        workspace=str(root),
         verify=verify,
     )
-    print("Episode ID:", episode_id)
+    print(episode_id)
 
 
 if __name__ == "__main__":
-    main()
+    with TemporaryDirectory() as directory:
+        main(Path(directory))
 ```
 
-Run it:
+Capture the ID. The adapter reads temporary input files. The assertions check the files and their contents. They cannot establish the quality of the summary.
 
 ```bash
-python quickstart.py
+EP_ID=$(python quickstart.py)
+echo "$EP_ID"
 ```
-
-<Note>
-Auth reminder: Noēsis does not create API keys for you. Set `OPENAI_API_KEY` before running any LLM-backed adapters.
-</Note>
 
 ## 2) Open the episode folder
 
 Episodes are written to `.noesis/episodes/<episode-id>/`. Inspect the files:
 
 ```bash
-ls .noesis/episodes/<episode-id>/
+ls ".noesis/episodes/$EP_ID/"
 ```
 
 | File | What it tells you |
 | --- | --- |
-| `events.jsonl` | The full timeline: observe, plan, act, reflect (plus timestamps and causal links) |
+| `events.jsonl` | Recorded events with timestamps and available causal links |
 | `summary.json` | Outcome and metrics (success, plan_count, act_count, latencies) |
 | `state.json` | The persisted plan/state at the end of the run |
 | `manifest.json` | Checksums for integrity |
@@ -107,6 +101,7 @@ ls .noesis/episodes/<episode-id>/
 ## 3) Read the timeline
 
 ```python read_timeline.py
+import sys
 import noesis as ns
 
 
@@ -114,22 +109,26 @@ def show_timeline(episode_id: str):
     for event in ns.events.read(episode_id):
         phase = event["phase"]
         payload = event.get("payload", {})
-        status = payload.get("status") or payload.get("reason") or "ok"
+        status = payload.get("status") or payload.get("reason") or "—"
         print(f"[{phase:<8}] {status}")
 
 
 if __name__ == "__main__":
-    eid = "<episode-id>"  # paste from the previous step
-    show_timeline(eid)
+    show_timeline(sys.argv[1])
 ```
 
-You should see phases like `observe`, `interpret`, `plan`, `act`, `reflect` with concise statuses. That is the "agent brain" trace users keep asking for.
+```bash
+python read_timeline.py "$EP_ID"
+```
+
+A dash means that the event has no status or reason to display.
 
 ## 4) Inspect a couple of metrics
 
 ```python read_metrics.py
 import noesis as ns
 import json
+import sys
 
 
 def load_metrics(episode_id: str):
@@ -139,15 +138,19 @@ def load_metrics(episode_id: str):
         "success": metrics.get("success"),
         "plan_count": metrics.get("plan_count"),
         "act_count": metrics.get("act_count"),
-        "latency_ms": metrics.get("latencies", {}).get("total_ms"),
+        "duration_sec": summary["duration_sec"],
     }, indent=2))
 
 
 if __name__ == "__main__":
-    load_metrics("<episode-id>")  # paste the same ID
+    load_metrics(sys.argv[1])
 ```
 
-This is enough to prove that Noēsis is capturing the agent’s trajectory, not just the final answer.
+```bash
+python read_metrics.py "$EP_ID"
+```
+
+Read the metrics alongside the verification assertions in `summary.json`.
 
 ## Next steps
 

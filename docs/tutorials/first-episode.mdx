@@ -14,28 +14,20 @@ This tutorial takes you through creating your first Noēsis episode and understa
 
 ## Prerequisites
 
-- A [source checkout](/quickstart#run-from-source) for the development CLI and artifact layout. Prefix the commands below with `uv run` when using uv. For `noesis-core` 1.0.0, follow the [PyPI quickstart](/quickstart).
-- Optionally, `jq` for pretty-printing JSON
+- Install the [published package](/quickstart) in a fresh project with default storage. Use the same Bash or Zsh shell throughout. For a uv project, prefix `noesis` and `python` commands with `uv run`.
+- Install `jq` for the JSON examples below.
 
 ## Step 1: Run your first episode
 
-Let's start with a simple task using the CLI:
+Capture the returned ID so all subsequent commands inspect this exact run.
 
 ```bash
-noesis run "Summarize the key points of effective documentation"
+EP_ID=$(noesis run "Summarize the key points of effective documentation" --json | jq -er '.episode_id')
+echo "$EP_ID"
+noesis view "$EP_ID"
 ```
 
-You'll see output like:
-
-```
-Episode: ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C
-Task: Summarize the key points of effective documentation
--> noesis view ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C
-```
-
-<Tip>
-Episode IDs use the format `ep_<ULID>`.
-</Tip>
+The built-in workflow records a local example. Expect an ID beginning with `ep_` and an unverified outcome because no workspace assertions were supplied.
 
 ## Step 2: List and find your episode
 
@@ -45,7 +37,7 @@ View recent episodes:
 noesis ps --limit 5
 ```
 
-This displays a table with episode IDs, tasks, status, and timestamps. For machine-readable output:
+This displays a table with episode IDs, tasks and timestamps. For machine-readable output:
 
 ```bash
 noesis ps -j | jq '.episodes[0]'
@@ -53,64 +45,28 @@ noesis ps -j | jq '.episodes[0]'
 
 ## Step 3: Explore the artifacts
 
-Navigate to the runs directory to see what was created:
+Use the ID from step 1.
 
 ```bash
-ls .noesis/episodes/ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C/
+episode_dir=".noesis/episodes/$EP_ID"
+ls "$episode_dir"
+jq '{episode_id, adapter_result, outcome}' "$episode_dir/summary.json"
+jq -s 'map(.phase)' "$episode_dir/events.jsonl"
 ```
-
-You'll find:
 
 | File | Purpose |
 | --- | --- |
-| `summary.json` | Episode outcome, metrics, and cross-links |
-| `state.json` | Current plan and cognitive state |
-| `events.jsonl` | Timeline of all phases with causal IDs |
-| `manifest.json` | SHA-256 checksums for comparison against a trusted manifest |
+| `summary.json` | Invocation result, verification and metrics |
+| `state.json` | Recorded plan and outcomes |
+| `events.jsonl` | Recorded phases and causal links where available |
+| `final.json` | Terminal outcome and verification status |
+| `manifest.json` | Inventory of stored files and hashes |
 
-### Reading the summary
-
-```bash
-jq . .noesis/episodes/ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C/summary.json
-```
-
-```json
-{
-  "schema_version": "1.3.0",
-  "episode_id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
-  "task": "Summarize the key points of effective documentation",
-  "flags": {
-    "intuition": false,
-    "mode": "baseline"
-  },
-  "metrics": {
-    "success": 1,
-    "plan_count": 1,
-    "act_count": 1,
-    "reflect_count": 1,
-    "latencies": {
-      "first_action_ms": 5
-    }
-  }
-}
-```
-
-### Reading the event timeline
-
-```bash
-jq -s . .noesis/episodes/ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C/events.jsonl
-```
-
-Each event includes:
-
-- `phase`: The cognitive phase (observe, interpret, plan, act, reflect, learn)
-- `payload`: Phase-specific data
-- `metrics`: Timing information (started_at, completed_at, duration_ms)
-- `caused_by`: UUID linking to the causal parent event
+For this run, `adapter_result` is `success` and `outcome` is `success_unverified`. A paused episode can lack the terminal files.
 
 ## Step 4: Run with Python
 
-The same episode can be run programmatically:
+Run the same task in Python to create a new episode. Save its returned ID for the next Python example.
 
 ```python
 import noesis as ns
@@ -121,32 +77,25 @@ episode_id = ns.run("Summarize the key points of effective documentation")
 # Read the summary
 summary = ns.summary.read(episode_id)
 print(f"Task: {summary['task']}")
-print(f"Success: {summary['metrics']['success']}")
+print(f"Outcome: {summary['outcome']}")
 
 # Read events
 events = list(ns.events.read(episode_id))
 for event in events:
-    print(f"  {event['phase']}: {event.get('payload', {}).get('status', 'ok')}")
+    print(event["phase"])
 ```
 
 ## Step 5: Capture insight metrics
 
-Get computed metrics for any episode:
+Inspect the CLI episode in the same shell.
 
 ```bash
-noesis insight ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C
+noesis insight "$EP_ID"
 ```
 
-Or in Python:
+For the Python episode, continue in the same interpreter with the summary from step 4.
 
 ```python
-import noesis as ns
-
-from noesis.io import last
-
-episode_id = last()  # Most recent episode with a summary
-summary = ns.summary.read(episode_id)
-
 metrics = summary.get("metrics", {})
 print(f"Plan count: {metrics.get('plan_count', 0)}")
 print(f"Act count: {metrics.get('act_count', 0)}")
@@ -155,7 +104,7 @@ print(f"First action latency: {metrics.get('latencies', {}).get('first_action_ms
 
 ## Understanding the cognitive phases
 
-Every episode emits these phases into the trace (faculties can exist even when they emit nothing):
+The recorded phases depend on configuration and execution. A veto, for example, can stop the run before Act.
 
 <Steps>
   <Step title="Observe">

@@ -10,7 +10,7 @@ import noesis as ns
 ```
 
 <Note>
-Use `noesis-core==1.1.0` for workspace verification, processes, checkpoints and resume. Version 1.0.0 has a smaller API.
+The published package supports workspace verification, processes, checkpoints and resume. Use the [quickstart](/quickstart) in a fresh environment.
 </Note>
 
 ## Module index
@@ -826,19 +826,20 @@ Returned by policy methods. See schema above for fields.
 For reproducible testing and replay, Noesis exports deterministic clock and RNG utilities:
 
 ```python
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from noesis import DeterministicClock, DeterministicRNG
 
 # Fixed-time clock for testing
 clock = DeterministicClock(start_at=datetime(2025, 1, 1, tzinfo=timezone.utc))
-now = clock.now()  # Always returns the same timestamp
+first = clock.now()
+assert clock.now() - first == timedelta(milliseconds=1)
 
 # Seeded RNG for reproducibility
 rng = DeterministicRNG(seed=42)
 value = rng.bytes(8)  # Deterministic bytes
 ```
 
-These are used internally by the replay gate to ensure artifact determinism. Exposed for custom test harnesses and advanced integrations.
+Use these helpers to generate controlled test fixtures. The [replay command](/explanation/determinism#replay-and-comparison) compares two saved episodes.
 
 ## Environment variables
 
