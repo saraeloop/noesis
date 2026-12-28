@@ -237,8 +237,9 @@ Direction does not enforce vetoes; enforcement happens in Governance.
 
 ### Governed side effects (pre-act gating)
 
-`ns.governed_act(...)` is the operating-system boundary for side effects.
-It uses the same canonical episode runtime boundary as `ns.run(...)` / `ns.solve(...)`.
+`ns.governed_act(...)` mediates the supplied action through a registered executor. The host controls other calls and the resources available to the executor. The example below simulates a result without executing a shell command.
+
+With governance enabled, the relevant events include the following.
 
 - allow/audit: `action_candidate → governance → act`
 - enforce veto (`governance_pause_on_veto=False`): `action_candidate → governance → terminate` (no `act`)
@@ -250,12 +251,13 @@ Internal runtime seam constraint: graph execution (`using=...`) and explicit act
 
 ```python
 import noesis as ns
-from noesis.exceptions import NoesisVeto
+
 
 def run_shell(*, command: str, cwd: str | None = None, timeout_ms: int | None = None):
     return {"stdout": "ok", "stderr": "", "exit_code": 0, "command": command}
 
-ns.set(shell_executor=run_shell)
+
+ns.set(shell_executor=run_shell, governance_mode="enforce", governance_pause_on_veto=False)
 
 try:
     result = ns.governed_act(
@@ -268,9 +270,9 @@ try:
         },
     )
     print(result)
-except NoesisVeto as veto:
-    # Raised only when governance is enforcing and the action is vetoed.
-    print(f"Blocked by governance: {veto.advice}")
+except ns.NoesisVeto as veto:
+    # Inspect the decision and execution evidence before inferring dispatch.
+    print(f"Veto reported: {veto.advice}")
 ```
 
 ### Configuration

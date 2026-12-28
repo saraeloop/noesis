@@ -223,11 +223,13 @@ How to handle governance errors/timeouts.
 | Value | Description |
 | --- | --- |
 | `fail_open` | On error, allow action to proceed |
-| `fail_closed` | On error, treat as veto |
+| `fail_closed` | In enforce mode, an evaluation failure stops dispatch with an error. Audit mode records the failure and permits execution. |
 
 ### governance_timeout_ms
 
-Reserved/unused in v1.0.0. Parsed into the runtime config but not enforced during episode execution in this release.
+Sets the governance evaluation timeout in milliseconds. A timeout follows
+`governance_failure_policy`. The evaluator can still take longer to finish.
+Do not rely on this setting to interrupt a tool or bound the whole episode.
 
 | Source | Setting |
 | --- | --- |

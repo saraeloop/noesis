@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from noesis.runtime.actuation_registry import get_actuation_registry
+from noesis.usecases.actuation.executor import prepare_executor_call
 
 PayloadDispatcher = Callable[[Mapping[str, Any]], Any]
 Executor = Callable[..., Any]
@@ -19,12 +20,10 @@ def resolve_executor(kind: str) -> PayloadDispatcher:
 
 
 def invoke_executor(executor: Executor, payload: Mapping[str, Any]) -> Any:
-    """Invoke an executor with keyword-first fallback to payload-only dispatch."""
+    """Select a compatible payload shape and dispatch once."""
 
-    try:
-        return executor(**dict(payload))
-    except TypeError:
-        return executor(payload)
+    call = prepare_executor_call(executor, payload)
+    return call()
 
 
 def _resolve_registry_executor(kind: str, registry: Any) -> Executor:
