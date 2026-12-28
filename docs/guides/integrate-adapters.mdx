@@ -20,9 +20,9 @@ An adapter is any execution target that Noēsis can invoke.
 Use `await ns.solve_async(...)` for a fresh run with an async adapter.
 Both `ns.solve` and `ns.resume_run` are synchronous. For adapter continuation,
 supply the matching adapter with a synchronous entry point that returns a
-concrete result. In 1.1.2, returning a coroutine on the synchronous path can
-record success without running its body. A fresh async solve cannot resume
-an existing checkpoint.
+concrete result. The synchronous adapter path rejects unexpected awaitables.
+Work may already have started, so check the destination before any retry.
+A fresh async solve cannot resume an existing checkpoint.
 
 ### The `execute(...)` adapter protocol (advanced)
 
@@ -192,16 +192,13 @@ Prepared/approval/idempotency records are persisted under the run directory:
 - `tool_invocations/approvals/*.json`
 - `tool_invocations/idempotency/*.json`
 
-Have one host serialize all decisions and resumes per episode across workers.
-Concurrent resumes can duplicate effects. If a previous dispatch is uncertain,
-[reconcile the destination and check for a live child](/guides/human-in-the-loop#recover-from-uncertain-dispatch)
-before considering a retry.
+Serialize decisions and lifecycle operations per episode across workers. The [local admission guard](/reference/python-api#local-episode-access) can reject an overlapping operation before dispatch. A child can outlive the lock. If dispatch is uncertain, stop retries and [reconcile the destination](/guides/human-in-the-loop#recover-from-uncertain-dispatch).
 
-For a new review:
+For the public prepared subprocess API, use the [review example](/guides/human-in-the-loop).
 
-1. Confirm one pending draft exists in `tool_invocations/prepared/` for the target run.
-2. Persist an approved `ToolApprovalDecision` bound to the same `run_id + draft_id`.
-3. Resume the run (`ns.resume_run(...)`) so continuation can execute the pending draft through the runtime bridge.
+1. Present the exact snapshot from `approvals.pending_review(episode)` to an authenticated reviewer.
+2. Submit that snapshot with `approvals.record_decision`. An approval requires a timezone-aware expiry. A rejection or revocation can omit it. Never edit the stored decision directly.
+3. For an authorized continuation, call `ns.resume_run(episode, checkpoint_id=review["checkpoint_id"])` with the reviewed checkpoint. Check for a new pause or terminal evidence before interpreting the returned ID.
 
 ### Runtime evidence checks (pause/continue)
 
@@ -255,7 +252,7 @@ If you need to map the input task string to a structured payload, you can:
 
 ## Pass Direction to a graph
 
-On the development line, a graph passed to `ns.solve` or `ns.solve_async` can
+A graph passed to `ns.solve` or `ns.solve_async` can
 declare a synchronous `__noesis_direction_mapper__`. It takes precedence over
 `__noesis_input_mapper__` on that graph. Existing task-only mappers keep their
 single argument. Framework wrappers do not automatically forward this hook.

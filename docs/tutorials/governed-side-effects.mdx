@@ -4,14 +4,14 @@ description: "Use ns.governed_act to enforce governance at the side-effect bound
 slug: governed-side-effects
 ---
 
-This tutorial demonstrates the OS-boundary contract of `ns.governed_act(...)`:
+This tutorial sends actions through `ns.governed_act(...)`. With governance enabled, the recorded phases include
 
 `action_candidate → governance → act` for allowed actions. Enforced vetoes emit
 `direction(status="blocked") → action_candidate → governance` and then either
 `terminate` by default or `run.interrupt → run.checkpoint` when pause-on-veto is
 enabled.
 
-**Why this matters:** you get a hard safety gate with a verifiable audit trail.
+An enforced veto can withhold the registered executor call. The host remains responsible for authorization, confinement and effects outside that call.
 
 ## What you'll build
 

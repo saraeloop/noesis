@@ -216,29 +216,22 @@ The PreActGovernor can make three decisions:
 
 ## Handling vetoes
 
-Vetoes are emitted by **Governance** (not Direction) and only block actions in `governance_mode="enforce"`:
+The built-in demonstration policy audits `DROP TABLE users`. To observe an enforced veto, use a synthetic task containing `DANGER`. Governance makes the decision. The planner mode alone does not enable enforcement.
 
 ```python
 import noesis as ns
 
-ns.set(planner_mode="meta")
-ns.set(governance_mode="enforce")
-
-episode_id = ns.run("DROP TABLE users", intuition=True)
+ns.set(planner_mode="meta", governance_mode="enforce", governance_pause_on_veto=False)
+episode_id = ns.run("Review a synthetic DANGER report", intuition=False)
 events = list(ns.events.read(episode_id))
-
-governance_veto = next(
-    (
-        e
-        for e in events
-        if e["phase"] == "governance" and e.get("payload", {}).get("decision") == "veto"
-    ),
-    None,
+decision = next(e["payload"] for e in events if e["phase"] == "governance")
+assert decision["decision"] == "veto" and decision["enforced"]
+assert not any(e["phase"] == "act" for e in events)
+assert any(
+    e["phase"] == "terminate" and e["payload"]["status"] == "vetoed"
+    for e in events
 )
-
-if governance_veto:
-    print("Governance vetoed the action")
-    print(governance_veto["payload"]["rule_id"])
+print(decision["rule_id"])  # rules.veto.danger
 ```
 
 If `governance_pause_on_veto=true`, enforce vetoes pause the run with runtime lifecycle events (`run.interrupt`, `run.checkpoint`) instead of immediate termination.
