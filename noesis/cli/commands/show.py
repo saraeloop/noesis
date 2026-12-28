@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 
+from noesis.io import _check_artifact, _episode_dir
+from noesis.trace.summary import SUMMARY_FILE, read_summary
+from ..query import remote_summary
 from ..context import CLIContext
 from ..render.base import OutputRenderer
 
@@ -16,7 +19,12 @@ class ShowCommand:
         parser.add_argument("-q", "--quiet", action="store_true", help="Print id only")
 
     def run(self, args: argparse.Namespace, ctx: CLIContext, renderer: OutputRenderer) -> int:
-        summary = ctx.ns.summary.read(args.episode_id, context=ctx.runtime_context)
+        root = _episode_dir(args.episode_id, ctx.episode_layout)
+        if root is None:
+            summary = remote_summary(ctx.ns, ctx.runtime_context, args.episode_id)
+        else:
+            _check_artifact(root, SUMMARY_FILE)
+            summary = read_summary(root)
         if args.json:
             renderer.json(summary)
             return 0

@@ -170,13 +170,12 @@ def test_legacy_status_is_not_proof(veto):
 @pytest.mark.parametrize("version,expected", [("1.2.0", "ok"), ("1.3.0", "ok"), ("2.0.0", "ok"), ("9.0.0", "warn")])
 def test_diagnostics_use_declared_version(veto, tmp_path, version, expected):
     from noesis.cli.commands.diagnostics import COMMAND
-    from noesis.cli.query import load_episode_dir
 
     summary = veto["summary"]
     summary.update(schema_version=version)
     if version == "2.0.0":
         summary.update(outcome="vetoed")
-    root = load_episode_dir(summary["episode_id"], tmp_path)
+    root = tmp_path / ".noesis/episodes" / summary["episode_id"]
     root.mkdir(parents=True)
     (root / "summary.json").write_text(json.dumps(summary))
     assert COMMAND._check_latest_summary(tmp_path).status == expected
@@ -280,18 +279,17 @@ def test_terminal_identity_and_late_conflicts(veto, version, outcome, change):
     {"id": "proc", "run_index": True}, {"id": "proc", "run_index": 1.0},
 ])
 def test_ps_cannot_borrow_a_veto_from_another_allocation(veto, tmp_path, process):
-    from noesis.cli.query import load_episode_dir
-    from noesis.cli.terminal import display_rows
+    from noesis.cli.terminal import display_row
 
     summary = veto["summary"]
     summary["process"] = {"id": "proc", "run_index": 1}
-    root = load_episode_dir(summary["episode_id"], tmp_path)
+    root = tmp_path / ".noesis/episodes" / summary["episode_id"]
     root.mkdir(parents=True)
     (root / "summary.json").write_text(json.dumps(summary))
     (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in veto["events"]))
     row = {"episode_id": summary["episode_id"], "outcome": "error", "process": process}
-    assert display_rows([row], tmp_path)[0]["status"] == "error"
-    assert display_rows([dict(row, process=summary["process"])], tmp_path)[0]["status"] == "vetoed"
+    assert display_row(root, root.lstat(), row)["status"] == "error"
+    assert display_row(root, root.lstat(), dict(row, process=summary["process"]))["status"] == "vetoed"
     assert "status" not in row
 
 

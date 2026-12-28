@@ -3,8 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import os
 from pathlib import Path
 from typing import Any
+
+from noesis.cli.context import ListedRun
+from noesis.cli.terminal import display_row
+from noesis.io import _check_artifact
 
 from textual import on
 from textual.app import App, ComposeResult
@@ -147,6 +152,7 @@ class EpisodeRow:
     outcome: str | None
     task: str
     duration: str
+    source: tuple[Path, os.stat_result] | None = None
 
     @property
     def short_id(self) -> str:
@@ -287,13 +293,11 @@ class BrowseApp(App):
 
     def __init__(
         self,
-        episodes: list[dict[str, Any]] | None = None,
-        episode_roots: tuple[Path, ...] | None = None,
+        episodes: list[ListedRun] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._raw_episodes = episodes or []
-        self._episode_roots = episode_roots or ()
         self._episodes: list[EpisodeRow] = []
 
     def compose(self) -> ComposeResult:
@@ -314,10 +318,12 @@ class BrowseApp(App):
     def _load_episodes(self) -> None:
         """Convert raw episode data to EpisodeRow objects."""
         self._episodes = []
-        for row in self._raw_episodes:
-            if not isinstance(row, dict):
+        for root, identity, raw in self._raw_episodes:
+            if not isinstance(raw, dict):
                 continue
             try:
+                row = display_row(root, identity, raw)
+                source = (root, identity) if row.get("episode_id") == root.name else None
                 duration_sec = row.get("duration_sec", 0)
                 duration_str = f"{duration_sec:.2f}s" if duration_sec else "—"
 
@@ -336,6 +342,7 @@ class BrowseApp(App):
                     outcome=outcome,
                     task=row.get("task", "(no task)"),
                     duration=duration_str,
+                    source=source,
                 ))
             except Exception:  # noqa: BLE001
                 continue
@@ -397,31 +404,25 @@ class BrowseApp(App):
         details.episode = episode
 
         # Load events and governance from disk if available
-        events, governance = self._load_episode_artifacts(episode.episode_id)
+        events, governance = self._load_episode_artifacts(episode)
         details.events = events
         details.governance = governance
 
     def _load_episode_artifacts(
-        self, episode_id: str
+        self, episode: EpisodeRow
     ) -> tuple[list[TimelineEvent], dict[str, Any] | None]:
         """Load events and governance from episode artifacts."""
         events: list[TimelineEvent] = []
         governance: dict[str, Any] | None = None
 
-        if not self._episode_roots:
+        source = episode.source
+        if source is None:
             return events, governance
-
-        ep_dir = None
-        for root in self._episode_roots:
-            candidate = root / episode_id
-            if candidate.exists():
-                ep_dir = candidate
-                break
-        if ep_dir is None:
+        ep_dir, identity = source
+        try:
+            events_file = _check_artifact(ep_dir, "events.jsonl", identity=identity)
+        except OSError:
             return events, governance
-
-        # Load events
-        events_file = ep_dir / "events.jsonl"
         if events_file.exists():
             import json
             try:
@@ -479,7 +480,7 @@ class BrowseApp(App):
         self.notify("↑↓ Navigate | Enter View | e Events | r Refresh | q Quit")
 
 
-def run_browse(episodes: list[dict[str, Any]], episode_roots: tuple[Path, ...] | None = None) -> None:
+def run_browse(episodes: list[ListedRun]) -> None:
     """Run the browse TUI."""
-    app = BrowseApp(episodes=episodes, episode_roots=episode_roots)
+    app = BrowseApp(episodes=episodes)
     app.run()

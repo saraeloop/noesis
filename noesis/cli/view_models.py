@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from noesis.cli import formatters
+from noesis.io import _check_directory
 from noesis.cli.terminal import read_terminal
 from noesis.cli.terminal import validate_payloads as _validate_payloads  # noqa: F401  (legacy validation callers)
 from noesis.cli.viewer_time import parse_iso
@@ -232,21 +234,24 @@ def _extract_governance_summary(events: Sequence[Dict[str, Any]]) -> GovernanceS
 def build_episode_dashboard(
     ep_dir: Path,
     *,
+    identity: os.stat_result | None = None,
     limit_timeline: int = 50,
     validate: bool = False,
     schema_override: Optional[str] = None,
 ) -> EpisodeDashboardVM:
-    summary = read_summary(ep_dir) or {}
-    state = read_state(ep_dir)
-    events = list(iter_events(ep_dir))
-    _ = read_manifest(ep_dir)
+    if identity is None:
+        identity = _check_directory(ep_dir)
+    summary = read_summary(ep_dir, identity=identity) or {}
+    state = read_state(ep_dir, identity=identity)
+    events = list(iter_events(ep_dir, identity=identity))
+    _ = read_manifest(ep_dir, identity=identity)
 
     episode_id = summary.get("episode_id") if isinstance(summary, dict) else None
     if not episode_id:
         episode_id = ep_dir.name
 
     status, validation_issues = read_terminal(
-        summary, events, ep_dir=ep_dir, state=state, validate=validate, schema_override=schema_override,
+        summary, events, ep_dir=ep_dir, identity=identity, state=state, validate=validate, schema_override=schema_override,
         episode_id=ep_dir.name if ep_dir.name.startswith("ep_") else None,
     )
     flags = summary.get("flags", {}) if isinstance(summary, dict) else {}

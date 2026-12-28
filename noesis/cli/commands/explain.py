@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..context import CLIContext
 from ..render.base import OutputRenderer
-from ..query import load_episode_dir, read_summary, iter_events, read_state
+from noesis.io import _check_directory, _episode_dir
+from ..query import remote_summary, remote_events, read_summary, iter_events, read_state
 from ..terminal import read_terminal
 
 
@@ -103,12 +105,14 @@ def _build_explain_vm(
     events: list[dict[str, Any]],
     *,
     ep_dir: Path | None = None,
+    identity: os.stat_result | None = None,
 ) -> ExplainVM:
     """Build ExplainVM from artifacts."""
     summary = summary or {}
     task = summary.get("task", "(no task)")
     status, _ = read_terminal(
-        summary, events, ep_dir=ep_dir, state=read_state(ep_dir) if ep_dir else None, episode_id=episode_id,
+        summary, events, ep_dir=ep_dir, identity=identity, episode_id=ep_dir.name if ep_dir else episode_id,
+        state=read_state(ep_dir, identity=identity) if ep_dir else None,
     )
 
     governance: GovernanceDecision | None = None
@@ -198,21 +202,23 @@ class ExplainCommand:
 
     def run(self, args: argparse.Namespace, ctx: CLIContext, renderer: OutputRenderer) -> int:
         episode_id = args.episode_id
-        ep_dir = load_episode_dir(episode_id, ctx.config_snapshot.runs_dir)
+        ep_dir = _episode_dir(episode_id, ctx.episode_layout)
 
-        if not ep_dir.exists():
+        identity = None
+        if ep_dir is None:
             # Try remote
             try:
-                summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
-                events = list(ctx.ns.events.read(episode_id, context=ctx.runtime_context))
+                summary = remote_summary(ctx.ns, ctx.runtime_context, episode_id)
+                events = list(remote_events(ctx.ns, ctx.runtime_context, episode_id))
             except Exception as exc:  # noqa: BLE001
                 renderer.echo(f"Episode not found: {episode_id}")
                 return 1
         else:
-            summary = read_summary(ep_dir)
-            events = list(iter_events(ep_dir))
+            identity = _check_directory(ep_dir)
+            summary = read_summary(ep_dir, identity=identity)
+            events = list(iter_events(ep_dir, identity=identity))
 
-        vm = _build_explain_vm(episode_id, summary, events, ep_dir=ep_dir if ep_dir.exists() else None)
+        vm = _build_explain_vm(episode_id, summary, events, ep_dir=ep_dir, identity=identity)
 
         if args.json:
             renderer.json(_vm_to_dict(vm))

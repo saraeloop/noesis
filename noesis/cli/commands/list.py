@@ -21,11 +21,7 @@ class ListCommand:
         )
 
     def run(self, args: argparse.Namespace, ctx: CLIContext, renderer: OutputRenderer) -> int:
-        rows = ctx.ns.list_runs(
-            limit=args.limit,
-            context=ctx.runtime_context,
-            strict_manifest=bool(args.strict_manifest),
-        )
+        rows = [row for _, _, row in ctx.listed_runs(args.limit, strict_manifest=bool(args.strict_manifest))]
         if args.json:
             renderer.json(rows)
             return 0

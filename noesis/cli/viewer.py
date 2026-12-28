@@ -8,9 +8,12 @@ import sys
 import json
 from functools import lru_cache
 
+from noesis.runtime.artifacts.manifest import MANIFEST_FILE_NAME
 from noesis.trace.events import read_events as read_events_from_dir
 from noesis.trace.summary import read_summary as read_summary_from_dir
 from noesis.trace.summary import SUMMARY_FILE
+from noesis.io import _check_artifact, _check_directory, _episode_dir, _episode_layout
+from noesis.cli.query import direct_operand, remote_events, remote_summary
 from noesis.cli.terminal import summary_issues
 from noesis.trace.events import EVENTS_FILE
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION, EVENTS_SCHEMA_VERSION, events_schema_path
@@ -317,7 +320,10 @@ def validate_events(
 
 
 def _load_from_run_dir(run_dir: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Optional[str]]]:
+    identity = _check_directory(run_dir)
+    _check_artifact(run_dir, SUMMARY_FILE, identity=identity)
     summary = read_summary_from_dir(run_dir)
+    _check_artifact(run_dir, EVENTS_FILE, identity=identity)
     events = read_events_from_dir(run_dir)
     paths = {
         "dir": str(run_dir),
@@ -328,12 +334,16 @@ def _load_from_run_dir(run_dir: Path) -> Tuple[Dict[str, Any], List[Dict[str, An
 
 
 def _load_from_episode_id(ns: Any, runtime_context: Any, episode_id: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Optional[str]]]:
-    summary = ns.summary.read(episode_id, context=runtime_context)
-    events = list(ns.events.read(episode_id, context=runtime_context))
-    try:
-        paths = ns.io.paths(episode_id, context=runtime_context)
-    except Exception:  # noqa: BLE001
-        paths = {"dir": None, "summary": None, "events": None}
+    layout = _episode_layout(runtime_context)
+    root = _episode_dir(episode_id, layout)
+    if root is not None:
+        summary, events, paths = _load_from_run_dir(root)
+    else:
+        summary = remote_summary(ns, runtime_context, episode_id)
+        events = list(remote_events(ns, runtime_context, episode_id))
+        root = layout.episodes_dir / episode_id
+        paths = {"dir": str(root), "summary": str(root / SUMMARY_FILE), "events": str(root / EVENTS_FILE)}
+    paths["manifest"] = str(root / MANIFEST_FILE_NAME)
     return summary, events, paths
 
 
@@ -362,10 +372,14 @@ def load_episode_view(
     schema_override: Optional[str] = None,
     debug: bool = False,
 ) -> EpisodeView:
-    candidate = Path(target).expanduser()
-    if candidate.exists():
-        run_dir = candidate if candidate.is_dir() else candidate.parent
-        summary, events, paths = _load_from_run_dir(run_dir)
+    candidate = direct_operand(target)
+    if candidate is not None:
+        run_dir = candidate.parent if candidate.is_file() else candidate
+        if run_dir.is_dir():
+            summary, events, paths = _load_from_run_dir(run_dir.resolve(strict=True))
+        else:
+            summary, events, paths = {}, [], {}
+        paths.update(dir=str(run_dir), summary=str(run_dir / SUMMARY_FILE), events=str(run_dir / EVENTS_FILE))
         source = f"path:{run_dir}"
     else:
         summary, events, paths = _load_from_episode_id(ns, runtime_context, target)

@@ -2,18 +2,18 @@ from __future__ import annotations
 
 from argparse import Namespace
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 import io
 import json
 import os
 import re
 import sys
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 
 import click
 import typer
 
-from noesis.cli.context import GlobalOptions, build_context
+from noesis.cli.context import GlobalOptions, ListedRun, build_context
 from noesis.cli.errors import EXIT_USAGE
 from noesis.cli.registry import HELP_COMMANDS, QUICK_START
 from noesis.cli.render.plain import PlainRenderer
@@ -25,8 +25,9 @@ from noesis.cli.view_models import (
     build_episode_dashboard_from_payloads,
 )
 from noesis.cli.formatters import format_duration
-from noesis.cli.query import load_episode_dir
-from noesis.cli.terminal import display_rows
+from noesis.cli.query import episode_events, iter_events, remote_events, remote_summary, ViewSource, view_source
+from noesis.io import _check_artifact
+from noesis.cli.terminal import display_row
 from noesis.cli.content.home import build_home_screen, RecentEpisode, LastEpisodeInfo
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION
 from noesis.runtime.paths import resolve_noesis_paths
@@ -80,15 +81,16 @@ def _select_renderer(ctx, *, json_output: bool, quiet: bool, force_rich: bool):
     return RichRenderer(console, quiet=quiet)
 
 
-def _fetch_recent_episodes(ctx, *, limit: int = 5) -> list[RecentEpisode]:
+def _fetch_recent_episodes(ctx, *, limit: int = 5) -> list[tuple[Path, os.stat_result, RecentEpisode]]:
     try:
-        rows = ctx.ns.list_runs(limit=limit, context=ctx.runtime_context)
+        rows = ctx.listed_runs(limit)
     except Exception:  # noqa: BLE001
         return []
 
-    episodes: list[RecentEpisode] = []
-    for row in display_rows(rows, ctx.config_snapshot.runs_dir):
+    episodes: list[tuple[Path, os.stat_result, RecentEpisode]] = []
+    for root, identity, raw in rows:
         try:
+            row = display_row(root, identity, raw)
             success_val = row.get("success")
             success = None
             if isinstance(success_val, bool):
@@ -105,32 +107,31 @@ def _fetch_recent_episodes(ctx, *, limit: int = 5) -> list[RecentEpisode]:
                 success=row.get("success"),
             )
             status_label = outcome_badge(outcome).label
-            episodes.append(
-                RecentEpisode(
-                    time_str=time_str or "--:--",
-                    episode_short=episode_id[:12] if len(episode_id) > 12 else (episode_id or "—"),
-                    episode_id=episode_id,
-                    status=status_label,
-                    task=(task[:50] + "…" if len(task) > 50 else task) or "(no task)",
-                    duration=format_duration(row.get("duration_sec")) or "—",
-                    outcome=outcome,
-                    success=success,
-                )
+            episode = RecentEpisode(
+                time_str=time_str or "--:--",
+                episode_short=episode_id[:12] if len(episode_id) > 12 else (episode_id or "—"),
+                episode_id=episode_id,
+                status=status_label,
+                task=(task[:50] + "…" if len(task) > 50 else task) or "(no task)",
+                duration=format_duration(row.get("duration_sec")) or "—",
+                outcome=outcome,
+                success=success,
             )
+            episodes.append((root, identity, episode))
         except Exception:  # noqa: BLE001
             continue
     return episodes
 
 
-def _fetch_last_episode_info(ctx, recent: list[RecentEpisode]) -> LastEpisodeInfo | None:
+def _fetch_last_episode_info(recent: list[tuple[Path, os.stat_result, RecentEpisode]]) -> LastEpisodeInfo | None:
     if not recent:
         return None
-    last = recent[0]
+    root, identity, last = recent[0]
     rule_id = None
     score = None
     message = None
     try:
-        events = list(ctx.ns.events.read(last.episode_id, context=ctx.runtime_context))
+        events = list(iter_events(root, identity=identity)) if root.name == last.episode_id else []
         for evt in reversed(events):
             if evt.get("event_type") == "run.resume":
                 break
@@ -163,9 +164,10 @@ def _render_home(
     show_details: bool = True,
     prompt_for_details: bool = False,
 ) -> None:
-    recent = _fetch_recent_episodes(ctx)
+    sources = _fetch_recent_episodes(ctx)
+    recent = [episode for _, _, episode in sources]
     last_episode_id = recent[0].episode_id if recent else None
-    last_episode_info = _fetch_last_episode_info(ctx, recent)
+    last_episode_info = _fetch_last_episode_info(sources)
     config_mapping = ctx.config_snapshot.to_mapping() if hasattr(ctx.config_snapshot, "to_mapping") else {}
     screen = build_home_screen(
         ctx.version,
@@ -266,16 +268,19 @@ def _build_run_envelope(
 def _build_view_envelope(
     *,
     episode_id: str,
-    episode_dir_path: Path | None,
+    source: ViewSource | None,
     dashboard: dict,
 ) -> dict[str, object]:
     """Build the cli/1.1 ViewResult envelope per ADR-012."""
     artifacts: dict[str, str] = {}
     episode_dir_str: str | None = None
-    if episode_dir_path is not None and episode_dir_path.exists():
-        episode_dir_str = str(episode_dir_path)
+    if source is not None:
+        episode_dir_str = str(source.display_path)
         for name in ("summary.json", "events.jsonl", "state.json", "final.json", "manifest.json"):
-            path = episode_dir_path / name
+            try:
+                path = _check_artifact(source.root, name, identity=source.identity)
+            except OSError:
+                continue
             if path.exists():
                 key = name.split(".")[0]
                 artifacts[key] = name
@@ -332,22 +337,23 @@ def _build_processes_envelope(
     }
 
 
-def _filter_runs_by_process(rows: list[dict], process: str | None) -> list[dict]:
+def _filter_runs_by_process(rows: list[ListedRun], process: str | None) -> list[ListedRun]:
     """Return rows whose process id or name matches the requested process."""
     if not process:
         return rows
     target = process.strip()
     if not target:
         return rows
-    filtered: list[dict] = []
-    for row in rows:
+    filtered = []
+    for source in rows:
+        row = source[2]
         proc = row.get("process") if isinstance(row, dict) else None
         if not isinstance(proc, dict):
             continue
         pid = str(proc.get("id") or "")
         pname = str(proc.get("name") or proc.get("process_name") or "")
         if target in {pid, pname}:
-            filtered.append(row)
+            filtered.append(source)
     return filtered
 
 
@@ -369,6 +375,22 @@ def _build_events_envelope(
         "filters": {"phase": phase_filter},
         "event_count": len(events),
     }
+
+
+@contextmanager
+def _reader_errors() -> Iterator[None]:
+    """Keep selection failures visible in commands without a dedicated error envelope."""
+    from noesis.trace.events import EventLogIntegrityError
+
+    try:
+        yield
+    except (OSError, ValueError, EventLogIntegrityError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+def _reader_ports(ctx: typer.Context, local: list[str] | None) -> list[str]:
+    return [*(ctx.find_root().params.get("port") or []), *(local or [])]
 
 
 def _show_version(value: bool) -> None:
@@ -579,6 +601,7 @@ def run(
 
 @app.command()
 def view(
+    typer_ctx: typer.Context,
     episode_id: str = typer.Argument(..., help="Episode ID or run directory"),
     fail_on_invalid: bool = typer.Option(
         False, "--fail-on-invalid", help="Validate summary and events, exiting 1 on errors"
@@ -591,21 +614,19 @@ def view(
 ) -> None:
     options = GlobalOptions(verbose=verbose, quiet=quiet, json=json_output, force_rich=force_rich)
     options.normalize()
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
 
     from noesis.trace.events import EventLogIntegrityError
 
-    target = Path(episode_id).expanduser()
-    ep_dir = (target if target.is_dir() else target.parent) if target.exists() else load_episode_dir(
-        episode_id, ctx.config_snapshot.runs_dir,
-    )
+    source = None
     try:
-        if ep_dir.exists():
-            vm = build_episode_dashboard(ep_dir, validate=fail_on_invalid)
+        source = view_source(episode_id, ctx)
+        if source is not None:
+            vm = build_episode_dashboard(source.root, identity=source.identity, validate=fail_on_invalid)
         else:
-            summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
-            events = list(ctx.ns.events.read(episode_id, context=ctx.runtime_context))
+            summary = remote_summary(ctx.ns, ctx.runtime_context, episode_id)
+            events = list(remote_events(ctx.ns, ctx.runtime_context, episode_id))
             vm = build_episode_dashboard_from_payloads(
                 summary=summary, events=events, episode_id=episode_id, validate=fail_on_invalid,
             )
@@ -613,7 +634,7 @@ def view(
         issue = f"Cannot read episode {episode_id}: {exc}"
         if json_output:
             envelope = _build_view_envelope(
-                episode_id=episode_id, episode_dir_path=ep_dir,
+                episode_id=episode_id, source=source,
                 dashboard={"validation_issues": [issue]},
             )
             sys.stdout.write(json.dumps(envelope) + "\n")
@@ -623,7 +644,7 @@ def view(
     if json_output:
         envelope = _build_view_envelope(
             episode_id=vm.header.episode_id if vm.header else episode_id,
-            episode_dir_path=ep_dir if ep_dir.exists() else None,
+            source=source,
             dashboard=vm.to_dict(),
         )
         sys.stdout.write(json.dumps(envelope) + "\n")
@@ -640,6 +661,7 @@ def view(
 
 @app.command(help=HELP_COMMANDS["ps"].one_liner)
 def ps(
+    typer_ctx: typer.Context,
     limit: int = typer.Option(20, "--limit", help="Number of episodes to show"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -648,13 +670,12 @@ def ps(
     process: Optional[str] = typer.Option(None, "--process", help="Filter episodes by process id or name"),
 ) -> None:
     options = GlobalOptions(quiet=quiet, json=json_output, force_rich=force_rich)
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
-    rows = ctx.ns.list_runs(limit=None if process else limit, context=ctx.runtime_context)
-    episodes = _filter_runs_by_process(rows, process)
-    if limit is not None:
-        episodes = episodes[:limit]
-    episodes = display_rows(episodes, ctx.config_snapshot.runs_dir)
+    with _reader_errors():
+        rows = ctx.listed_runs(None if process else limit)
+        selected = _filter_runs_by_process(rows, process)[:limit]
+        episodes = [display_row(*source) for source in selected]
     if json_output:
         envelope = _build_ps_envelope(episodes=episodes, limit=limit)
         sys.stdout.write(json.dumps(envelope) + "\n")
@@ -712,6 +733,7 @@ def processes(
 
 @app.command(help=HELP_COMMANDS["runs"].one_liner)
 def runs(
+    typer_ctx: typer.Context,
     process: str = typer.Option(..., "--process", help="Process name or id"),
     limit: int = typer.Option(20, "--limit", help="Number of runs to show"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
@@ -720,10 +742,11 @@ def runs(
     port: Optional[list[str]] = typer.Option(None, "--port", help="Register runtime port (NAME=SPEC)"),
 ) -> None:
     options = GlobalOptions(quiet=quiet, json=json_output, force_rich=force_rich)
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
-    rows = ctx.ns.list_runs(limit=None, context=ctx.runtime_context)
-    filtered = _filter_runs_by_process(rows, process)
+    with _reader_errors():
+        rows = ctx.listed_runs(None)
+    filtered = [row for _, _, row in _filter_runs_by_process(rows, process)]
     if limit is not None:
         filtered = filtered[:limit]
     if json_output:
@@ -734,26 +757,28 @@ def runs(
 
 @app.command()
 def browse(
+    typer_ctx: typer.Context,
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Minimal output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
     force_rich: bool = typer.Option(False, "--force-rich", help="Force Rich output"),
     port: Optional[list[str]] = typer.Option(None, "--port", help="Register runtime port (NAME=SPEC)"),
 ) -> None:
     options = GlobalOptions(quiet=quiet, json=json_output, force_rich=force_rich)
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
     try:
         from noesis.cli.tui.browse import run_browse
     except Exception as exc:  # noqa: BLE001
         renderer.echo(f"Textual not available: {exc}")
         raise typer.Exit(code=1)
-    episodes = ctx.ns.list_runs(limit=50, context=ctx.runtime_context)
-    layout = resolve_noesis_paths(workspace=None, runs_dir=ctx.config_snapshot.runs_dir)
-    run_browse(display_rows(episodes, ctx.config_snapshot.runs_dir), episode_roots=layout.episode_roots())
+    with _reader_errors():
+        rows = ctx.listed_runs(50)
+    run_browse(rows)
 
 
 @app.command()
 def events(
+    typer_ctx: typer.Context,
     episode_id: str = typer.Argument(..., help="Episode identifier"),
     phase: Optional[str] = typer.Option(
         None,
@@ -767,11 +792,11 @@ def events(
     port: Optional[list[str]] = typer.Option(None, "--port", help="Register runtime port (NAME=SPEC)"),
 ) -> None:
     options = GlobalOptions(quiet=quiet, json=json_output or envelope, force_rich=force_rich)
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
 
     # Read events (shared by envelope and JSONL modes)
     try:
-        all_events = list(ctx.ns.events.read(episode_id, context=ctx.runtime_context))
+        all_events = list(episode_events(ctx, episode_id))
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"error: {exc}\n")
         raise typer.Exit(code=1)
@@ -802,13 +827,14 @@ def events(
 
     renderer = _select_renderer(ctx, json_output=False, quiet=quiet, force_rich=force_rich)
     args = Namespace(episode_id=episode_id, phase=phase, quiet=quiet, json=False)
-    exit_code = EVENTS.run(args, ctx, renderer)
+    exit_code = EVENTS.render(args, all_events, renderer)
     if exit_code:
         raise typer.Exit(code=exit_code)
 
 
 @app.command()
 def insight(
+    typer_ctx: typer.Context,
     episode_id: str = typer.Argument(..., help="Episode identifier"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress banner"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -819,10 +845,11 @@ def insight(
     from noesis.cli.commands.insight import COMMAND as INSIGHT
 
     options = GlobalOptions(quiet=quiet, json=json_output, force_rich=force_rich)
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
     args = Namespace(episode_id=episode_id, phase="insight", quiet=quiet, json=json_output)
-    exit_code = INSIGHT.run(args, ctx, renderer)
+    with _reader_errors():
+        exit_code = INSIGHT.run(args, ctx, renderer)
     if exit_code:
         raise typer.Exit(code=exit_code)
 
@@ -928,6 +955,7 @@ def migrate_layout_cmd(
 
 @app.command()
 def explain(
+    typer_ctx: typer.Context,
     episode_id: str = typer.Argument(..., help="Episode identifier"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -938,10 +966,11 @@ def explain(
     from noesis.cli.commands.explain import COMMAND as EXPLAIN
 
     options = GlobalOptions(quiet=quiet, json=json_output, force_rich=force_rich)
-    ctx = build_context(options, port_specs=port or [])
+    ctx = build_context(options, port_specs=_reader_ports(typer_ctx, port))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=force_rich)
     args = Namespace(episode_id=episode_id, quiet=quiet, json=json_output)
-    exit_code = EXPLAIN.run(args, ctx, renderer)
+    with _reader_errors():
+        exit_code = EXPLAIN.run(args, ctx, renderer)
     if exit_code:
         raise typer.Exit(code=exit_code)
 
@@ -964,6 +993,7 @@ def version(
 
 @artifacts_app.command()
 def verify(
+    typer_ctx: typer.Context,
     target: str = typer.Argument(..., help="Episode ID, run directory, or manifest path"),
     strict: bool = typer.Option(False, "--strict", help="Fail on unexpected files"),
     json_output: bool = typer.Option(False, "--json", "-j", help="JSON output"),
@@ -972,7 +1002,7 @@ def verify(
     """Verify an episode manifest."""
     from noesis.cli.commands.artifacts import COMMAND
 
-    ctx = build_context(GlobalOptions(), port_specs=[])
+    ctx = build_context(GlobalOptions(), port_specs=_reader_ports(typer_ctx, None))
     renderer = _select_renderer(ctx, json_output=json_output, quiet=quiet, force_rich=False)
     code = COMMAND.run(
         Namespace(artifacts_action="verify", target=target, strict=strict, json=json_output, quiet=quiet),

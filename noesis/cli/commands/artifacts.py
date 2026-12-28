@@ -3,17 +3,35 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from noesis.runtime.artifacts.manifest import MANIFEST_FILE_NAME
-from noesis.runtime.paths import resolve_noesis_paths, find_episode_dir
-from noesis.runtime.artifacts.verify import ManifestVerifier
+from noesis.runtime.artifacts.manifest import ArtifactManifest, MANIFEST_FILE_NAME
+from noesis.io import _check_artifact, _check_directory, _episode_dir
+from noesis.runtime.artifacts.verify import ManifestVerifier, VerificationReport
 
 from ..context import CLIContext
+from ..query import direct_operand
 from ..render.base import OutputRenderer
 
 EXIT_OK = 0
 EXIT_VERIFY_ERROR = 2
 EXIT_MISSING = 3
 EXIT_SIGNATURE = 4
+
+
+class _BundleVerifier(ManifestVerifier):
+    """Check the parsed inventory before the verifier reads any member."""
+
+    def __init__(self, *, run_dir: Path, strict: bool) -> None:
+        self._identity = _check_directory(run_dir)
+        super().__init__(run_dir=run_dir, strict=strict)
+
+    def verify(
+        self, manifest: ArtifactManifest, *, base_dir: Path | None = None, manifest_path: Path | None = None,
+    ) -> VerificationReport:
+        if base_dir is None:
+            raise ValueError("expected a selected manifest directory")
+        for entry in manifest.iter_files():
+            _check_artifact(base_dir, entry.name, identity=self._identity)
+        return super().verify(manifest, base_dir=base_dir, manifest_path=manifest_path)
 
 
 class ArtifactsCommand:
@@ -53,8 +71,8 @@ class ArtifactsCommand:
 
     def _run_verify(self, args: argparse.Namespace, ctx: CLIContext, renderer: OutputRenderer) -> int:
         try:
-            manifest_path = self._resolve_manifest_path(args.target, ctx)
-            verifier = ManifestVerifier(run_dir=manifest_path.parent, strict=bool(args.strict))
+            manifest_path, label = self._resolve_manifest_path(args.target, ctx)
+            verifier = _BundleVerifier(run_dir=manifest_path.parent, strict=bool(args.strict))
             report = verifier.verify_path(manifest_path)
         except (OSError, ValueError, OverflowError, TypeError, KeyError, AttributeError) as err:
             missing = isinstance(err, FileNotFoundError)
@@ -66,10 +84,10 @@ class ArtifactsCommand:
             return EXIT_MISSING if missing else EXIT_VERIFY_ERROR
 
         if args.json:
-            renderer.json(report.to_dict())
+            renderer.json({**report.to_dict(), "manifest_path": str(label)})
         elif not args.quiet:
             renderer.banner("Artifact verification")
-            renderer.echo(f"manifest : {manifest_path}")
+            renderer.echo(f"manifest : {label}")
             renderer.echo(f"status   : {report.status}")
             renderer.echo(f"files    : {report.files_checked}")
             renderer.echo(f"duration : {report.duration_ms:.2f} ms")
@@ -91,24 +109,20 @@ class ArtifactsCommand:
 
         return self._exit_code(report)
 
-    def _resolve_manifest_path(self, target: str, ctx: CLIContext) -> Path:
-        candidate = Path(target).expanduser()
-        if candidate.is_file():
-            return candidate
-        if candidate.is_dir():
-            manifest = candidate / MANIFEST_FILE_NAME
+    def _resolve_manifest_path(self, target: str, ctx: CLIContext) -> tuple[Path, Path]:
+        candidate = direct_operand(target)
+        if candidate is None:
+            root = _episode_dir(target, ctx.episode_layout)
+            label = root
+        elif candidate.is_file():
+            return candidate.parent.resolve(strict=True) / candidate.name, candidate
+        else:
+            root = candidate.resolve(strict=True) if candidate.is_dir() else None
+            label = candidate
+        if root is not None and label is not None:
+            manifest = _check_artifact(root, MANIFEST_FILE_NAME)
             if manifest.is_file():
-                return manifest
-        layout = resolve_noesis_paths(workspace=None, runs_dir=ctx.config_snapshot.runs_dir)
-        episode_dir = find_episode_dir(target, layout)
-        if episode_dir is not None:
-            manifest = episode_dir / MANIFEST_FILE_NAME
-            if manifest.is_file():
-                return manifest
-        for root in layout.episode_roots():
-            manifest = root / target
-            if manifest.is_file():
-                return manifest
+                return manifest, label / MANIFEST_FILE_NAME
         raise FileNotFoundError(f"Could not locate manifest for target '{target}'")
 
     @staticmethod
