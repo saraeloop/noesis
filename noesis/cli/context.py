@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
 from typing import Any, Dict, Sequence
+import os
 import sys
 
 import noesis as ns
+from noesis.io import _episode_layout, _listed_runs
+from noesis.runtime.paths import NoesisPaths
 from noesis.interfaces.config import ConfigSnapshot
 from noesis.runtime.config_provider import RuntimeContext
 from noesis.runtime.session import NoesisSession
@@ -28,6 +33,9 @@ class GlobalOptions:
             self.compact = False
 
 
+ListedRun = tuple[Path, os.stat_result, dict[str, Any]]
+
+
 @dataclass
 class CLIContext:
     options: GlobalOptions
@@ -37,6 +45,17 @@ class CLIContext:
     runtime_context: RuntimeContext
     config_snapshot: ConfigSnapshot
     session: NoesisSession
+    _port_snapshot: ConfigSnapshot | None = None
+
+    @cached_property
+    def episode_layout(self) -> NoesisPaths:
+        # Only --port captured a fresh snapshot during this operation.
+        return _episode_layout(self.runtime_context, snapshot=self._port_snapshot)
+
+    def listed_runs(
+        self, limit: int | None, *, strict_manifest: bool = False,
+    ) -> list[ListedRun]:
+        return _listed_runs(self.episode_layout, limit, strict_manifest=strict_manifest)
 
     @property
     def ns(self) -> Any:  # pragma: no cover - thin proxy
@@ -65,4 +84,5 @@ def build_context(options: GlobalOptions, port_specs: Sequence[str]) -> CLIConte
         runtime_context=runtime_ctx,
         config_snapshot=snapshot,
         session=session,
+        _port_snapshot=snapshot if port_specs else None,
     )

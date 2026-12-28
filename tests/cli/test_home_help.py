@@ -162,14 +162,14 @@ class TestHomeRecentEpisodes:
     def test_home_shows_recent_episodes_when_available(
         self, capsys, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Home uses ctx.ns.list_runs() and shows results when available."""
+        """Home uses ctx.listed_runs() and shows results when available."""
         from unittest.mock import MagicMock, patch
         from noesis.cli.main import _fetch_recent_episodes, _render_home
         from noesis.cli.content.home import RecentEpisode
 
         # Create mock context with list_runs returning episodes
         mock_ctx = MagicMock()
-        mock_ctx.ns.list_runs.return_value = [
+        mock_ctx.listed_runs.return_value = [(Path("source"), None, row) for row in [
             {
                 "episode_id": "01ABCDEF123456",
                 "started_at": "2025-01-15T10:30:00",
@@ -180,16 +180,16 @@ class TestHomeRecentEpisodes:
                 "success": True,
                 "veto_count": 0,
             }
-        ]
+        ]]
         mock_ctx.runtime_context = None
 
-        episodes = _fetch_recent_episodes(mock_ctx)
+        episodes = [episode for _, _, episode in _fetch_recent_episodes(mock_ctx)]
 
         assert len(episodes) == 1
         assert episodes[0].episode_short == "01ABCDEF1234"
         assert episodes[0].time_str == "10:30"
         assert episodes[0].task == "Test task description"
-        mock_ctx.ns.list_runs.assert_called_once()
+        mock_ctx.listed_runs.assert_called_once()
 
     def test_home_failure_is_soft_on_list_runs_error(
         self, capsys, monkeypatch: pytest.MonkeyPatch
@@ -200,11 +200,11 @@ class TestHomeRecentEpisodes:
 
         # Create mock context where list_runs raises
         mock_ctx = MagicMock()
-        mock_ctx.ns.list_runs.side_effect = Exception("Database error")
+        mock_ctx.listed_runs.side_effect = Exception("Database error")
         mock_ctx.runtime_context = None
 
         # Should return empty list, not raise
-        episodes = _fetch_recent_episodes(mock_ctx)
+        episodes = [episode for _, _, episode in _fetch_recent_episodes(mock_ctx)]
 
         assert episodes == []
 
@@ -215,7 +215,7 @@ class TestHomeRecentEpisodes:
 
         # Create mock context with malformed data
         mock_ctx = MagicMock()
-        mock_ctx.ns.list_runs.return_value = [
+        mock_ctx.listed_runs.return_value = [(Path("source"), None, row) for row in [
             None,  # Completely malformed
             {"episode_id": "valid123"},  # Missing most fields
             {
@@ -226,10 +226,10 @@ class TestHomeRecentEpisodes:
                 "status": "completed",
                 "flags": {},
             },
-        ]
+        ]]
         mock_ctx.runtime_context = None
 
-        episodes = _fetch_recent_episodes(mock_ctx)
+        episodes = [episode for _, _, episode in _fetch_recent_episodes(mock_ctx)]
 
         # Should have at least the valid row, possibly the partial one
         assert len(episodes) >= 1

@@ -21,6 +21,10 @@ def read(episode_id: str, *, context: Any | None = None) -> Dict[str, Any]:
     return _summary_fn(episode_id, context=context)
 
 
+# Keep the built-in reader identifiable when an application injects a reader before CLI import.
+_stock_read = read
+
+
 def finalize(
     *,
     run_dir: Path,

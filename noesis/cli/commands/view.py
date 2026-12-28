@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 
 from ..context import CLIContext
 from ..render.base import OutputRenderer
 from ..errors import EXIT_ERROR
-from ..query import load_episode_dir, iter_events
+from ..query import direct_operand, iter_events, remote_events, remote_summary, view_source
 from ..view_models import build_episode_dashboard, build_episode_dashboard_from_payloads
 
 
@@ -51,25 +50,22 @@ class ViewCommand:
 
     def run(self, args: argparse.Namespace, ctx: CLIContext, renderer: OutputRenderer) -> int:
         schema_override = self._schema_override(getattr(args, "schema", None))
-        target = Path(args.target).expanduser()
-        if target.exists():
-            ep_dir = target if target.is_dir() else target.parent
-            use_remote = False
-        else:
-            ep_dir = load_episode_dir(args.target, ctx.config_snapshot.runs_dir)
-            use_remote = not ep_dir.exists()
+        source = view_source(args.target, ctx)
 
         if args.open:
+            location = source.display_path if source else direct_operand(args.target)
+            if location is None:
+                location = ctx.episode_layout.episodes_dir / args.target
             renderer.banner("artifacts")
-            renderer.echo(f"dir: {ep_dir}")
-            renderer.echo(f"summary: {ep_dir / 'summary.json'}")
-            renderer.echo(f"events: {ep_dir / 'events.jsonl'}")
+            renderer.echo(f"dir: {location}")
+            renderer.echo(f"summary: {location / 'summary.json'}")
+            renderer.echo(f"events: {location / 'events.jsonl'}")
 
         mode = "pretty"
         vm = None
         if args.json:
             mode = "json"
-            if use_remote:
+            if source is None:
                 summary, events = self._load_remote(args.target, ctx)
                 vm = build_episode_dashboard_from_payloads(
                     summary=summary,
@@ -81,7 +77,7 @@ class ViewCommand:
                 )
             else:
                 vm = build_episode_dashboard(
-                    ep_dir,
+                    source.root, identity=source.identity,
                     limit_timeline=args.limit,
                     validate=True,
                     schema_override=schema_override,
@@ -89,14 +85,14 @@ class ViewCommand:
             renderer.json(vm.to_dict())
         elif args.events:
             mode = "events"
-            if use_remote:
-                renderer.print_events(ctx.ns.events.read(args.target, context=ctx.runtime_context, stream=True))
+            if source is None:
+                renderer.print_events(remote_events(ctx.ns, ctx.runtime_context, args.target, stream=True))
             else:
-                renderer.print_events(iter_events(ep_dir))
+                renderer.print_events(iter_events(source.root, identity=source.identity))
         else:
             mode = "pretty"
             grep = getattr(args, "grep", None)
-            if use_remote:
+            if source is None:
                 summary, events = self._load_remote(args.target, ctx)
                 vm = build_episode_dashboard_from_payloads(
                     summary=summary,
@@ -108,7 +104,7 @@ class ViewCommand:
                 )
             else:
                 vm = build_episode_dashboard(
-                    ep_dir,
+                    source.root, identity=source.identity,
                     limit_timeline=args.limit,
                     validate=bool(args.fail_on_invalid or ctx.options.debug or ctx.options.verbose),
                     schema_override=schema_override,
@@ -119,7 +115,7 @@ class ViewCommand:
 
         if args.fail_on_invalid:
             if vm is None:
-                if use_remote:
+                if source is None:
                     summary, events = self._load_remote(args.target, ctx)
                     vm = build_episode_dashboard_from_payloads(
                         summary=summary,
@@ -131,7 +127,7 @@ class ViewCommand:
                     )
                 else:
                     vm = build_episode_dashboard(
-                        ep_dir,
+                        source.root, identity=source.identity,
                         limit_timeline=args.limit,
                         validate=True,
                         schema_override=schema_override,
@@ -144,8 +140,8 @@ class ViewCommand:
 
     def _load_remote(self, episode_id: str, ctx: CLIContext) -> tuple[dict, list[dict]]:
         try:
-            summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
-            events = list(ctx.ns.events.read(episode_id, context=ctx.runtime_context))
+            summary = remote_summary(ctx.ns, ctx.runtime_context, episode_id)
+            events = list(remote_events(ctx.ns, ctx.runtime_context, episode_id))
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"episode {episode_id} not found") from exc
         return summary, events

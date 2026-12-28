@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import argparse
-from typing import Any
 
 from ..context import CLIContext
-from ..terminal import display_rows
 from ..render.base import OutputRenderer
-from noesis.runtime.paths import resolve_noesis_paths
 
 
 class BrowseCommand:
@@ -34,7 +31,7 @@ class BrowseCommand:
             return 1
 
         # Fetch episodes
-        episodes = self._fetch_episodes(ctx, limit=args.limit)
+        episodes = ctx.listed_runs(args.limit)
 
         if not episodes:
             renderer.echo("No episodes found. Run some tasks first!")
@@ -42,18 +39,8 @@ class BrowseCommand:
             return 0
 
         # Launch the TUI
-        layout = resolve_noesis_paths(workspace=None, runs_dir=ctx.config_snapshot.runs_dir)
-        run_browse(display_rows(episodes, ctx.config_snapshot.runs_dir), episode_roots=layout.episode_roots())
-
+        run_browse(episodes)
         return 0
-
-    def _fetch_episodes(self, ctx: CLIContext, limit: int = 50) -> list[dict[str, Any]]:
-        """Fetch recent episodes."""
-        try:
-            rows = ctx.ns.list_runs(limit=limit, context=ctx.runtime_context)
-            return list(rows) if rows else []
-        except Exception:  # noqa: BLE001
-            return []
 
 
 COMMAND = BrowseCommand()

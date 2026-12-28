@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -10,8 +11,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from noesis.cli.evidence_validation import provenance_issues, validate_evidence
-from noesis.cli.query import episode_status, iter_events, load_episode_dir, read_state, read_summary
+from noesis.cli.query import episode_status, iter_events, read_state, read_summary
 from noesis.cli.viewer_time import parse_iso
+from noesis.io import _check_artifact
 from noesis.trace.events import EVENTS_FILE, EventLogIntegrityError
 from noesis.trace.schema import EVENTS_SCHEMA_VERSION, events_schema_path, schema_path
 
@@ -62,6 +64,7 @@ def read_terminal(
     state: dict[str, Any] | None = None,
     final: dict[str, Any] | None = None,
     ep_dir: Path | None = None,
+    identity: os.stat_result | None = None,
     episode_id: str | None = None,
     validate: bool = False,
     schema_override: str | None = None,
@@ -79,8 +82,8 @@ def read_terminal(
     if episode_id and summary and summary.get("episode_id") != episode_id:
         issues.append("summary.json episode_id mismatch")
     if ep_dir is not None:
-        final_path = ep_dir / "final.json"
-        if (ep_dir / "state.json").exists() and not isinstance(state, dict):
+        final_path = _check_artifact(ep_dir, "final.json", identity=identity)
+        if _check_artifact(ep_dir, "state.json", identity=identity).exists() and not isinstance(state, dict):
             issues.append("state.json invalid")
         if final_path.exists():
             try:
@@ -89,13 +92,13 @@ def read_terminal(
                 final = None
             if not isinstance(final, dict):
                 issues.append("final.json invalid")
-        if (ep_dir / "manifest.json").exists() or final_path.exists():
+        if _check_artifact(ep_dir, "manifest.json", identity=identity).exists() or final_path.exists():
             if state is None:
                 issues.append("state.json missing")
             if final is None:
                 issues.append("final.json missing")
     summary_only = not events and state is None and final is None and (
-        ep_dir is None or not (ep_dir / EVENTS_FILE).exists()
+        ep_dir is None or not _check_artifact(ep_dir, EVENTS_FILE, identity=identity).exists()
     )
     if summary_only:
         issues.extend(summary_issues(summary))
@@ -109,7 +112,7 @@ def read_terminal(
     if version == "1.2.0":
         # This generation recorded status directly and had no adapter/verification contract.
         if validate and not events:
-            has_log = ep_dir is not None and (ep_dir / EVENTS_FILE).is_file()
+            has_log = ep_dir is not None and _check_artifact(ep_dir, EVENTS_FILE, identity=identity).is_file()
             issues.append("events.jsonl is empty" if has_log else "events.jsonl missing")
         if status == "vetoed" and summary.get("status") != "vetoed":
             status = "unknown"
@@ -127,33 +130,27 @@ def read_terminal(
     return status, issues
 
 
-def display_rows(rows: list[dict[str, Any]], runs_dir: Path) -> list[dict[str, Any]]:
-    """Enrich only potential veto rows. Keep the list API and stored outcome untouched."""
-    result = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        status_hint = str(row.get("status")).strip().lower()
-        if row.get("outcome") not in ("error", "vetoed") and status_hint not in ("vetoed", "veto"):
-            result.append(row)
-            continue
-        episode = row.get("episode_id")
-        status = "error"
-        if isinstance(episode, str) and episode.startswith("ep_") and Path(episode).name == episode:
-            root = load_episode_dir(episode, runs_dir)
-            try:
-                summary = read_summary(root)
-                if (summary and summary.get("outcome") == row.get("outcome")
-                        and summary.get("process") == row.get("process")
-                        and (row.get("process") is None or not provenance_issues(row, None, None))):
-                    status, _ = read_terminal(
-                        summary, list(iter_events(root)), ep_dir=root, state=read_state(root), episode_id=episode,
-                    )
-            except (EventLogIntegrityError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                # A damaged episode must not prevent browsing the others. View reports details.
-                status = "error"
-        result.append({**row, "status": status})
-    return result
+def display_row(root: Path, identity: os.stat_result, row: dict[str, Any]) -> dict[str, Any]:
+    """Corroborate potential vetoes only in the bundle that supplied this row."""
+    status_hint = str(row.get("status")).strip().lower()
+    if row.get("outcome") not in ("error", "vetoed") and status_hint not in ("vetoed", "veto"):
+        return row
+    episode = row.get("episode_id")
+    status = "error"
+    if isinstance(episode, str) and episode.startswith("ep_") and root.name == episode:
+        try:
+            summary = read_summary(root, identity=identity)
+            if (summary and summary.get("outcome") == row.get("outcome")
+                    and summary.get("process") == row.get("process")
+                    and (row.get("process") is None or not provenance_issues(row, None, None))):
+                status, _ = read_terminal(
+                    summary, list(iter_events(root, identity=identity)), ep_dir=root, identity=identity,
+                    state=read_state(root, identity=identity), episode_id=episode,
+                )
+        except (EventLogIntegrityError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            # A damaged episode must not prevent browsing the others. View reports details.
+            status = "error"
+    return {**row, "status": status}
 
 
 def validate_payloads(

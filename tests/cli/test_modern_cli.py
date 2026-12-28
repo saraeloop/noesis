@@ -8,6 +8,7 @@ import pytest
 
 from noesis.cli import main as cli_main
 from noesis.cli.context import GlobalOptions
+from noesis.runtime.paths import resolve_noesis_paths
 
 
 class _DummySummary:
@@ -46,6 +47,7 @@ def _fake_context(summary: dict, events: list[dict], runs_dir: Path):
         version="1.0.0",
         runtime_context=runtime_context,
         config_snapshot=config_snapshot,
+        episode_layout=resolve_noesis_paths(workspace=None, runs_dir=runs_dir),
         session=None,
         ns=ns,
     )

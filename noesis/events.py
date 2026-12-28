@@ -44,6 +44,10 @@ def read(episode_id: str, *, stream: bool = False, context: Any | None = None) -
     return _events_fn(episode_id, stream=stream, context=context)
 
 
+# Keep the built-in reader identifiable when an application injects a reader before CLI import.
+_stock_read = read
+
+
 def start(*args: Any, **kwargs: Any) -> None:
     """Emit a start event for the episode."""
     _start_event(*args, **kwargs)

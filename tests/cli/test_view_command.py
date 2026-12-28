@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from argparse import Namespace
-from types import SimpleNamespace
+import noesis as ns
 
 import pytest
 
@@ -31,16 +31,16 @@ class _Renderer:
 
 
 def _make_context(runs_dir) -> CLIContext:
-    snapshot = SimpleNamespace(runs_dir=runs_dir)
-    runtime_ctx = SimpleNamespace(list_ports=lambda: {})
+    session = ns.create_session()
+    session.configure(runs_dir=str(runs_dir))
     return CLIContext(
         options=GlobalOptions(),
         config={},
         isatty=False,
         version="test",
-        runtime_context=runtime_ctx,
-        config_snapshot=snapshot,
-        session=None,
+        runtime_context=session.context,
+        config_snapshot=session.config_snapshot,
+        session=session,
     )
 
 
