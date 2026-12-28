@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import stat
 from typing import Iterable
 
 __all__ = [
@@ -65,21 +67,128 @@ def resolve_noesis_paths(*, workspace: Path | None, runs_dir: Path) -> NoesisPat
 
 def resolve_noesis_root(*, workspace: Path, runs_dir: Path) -> Path:
     workspace = workspace.expanduser().resolve()
-    runs_dir = runs_dir.expanduser().resolve()
+    return _runtime_root(runs_dir.expanduser().resolve())
+
+
+def _runtime_root(runs_dir: Path, *, episode_only: bool = False) -> Path:
+    def present(path: Path) -> bool:
+        if not episode_only:
+            return path.exists()
+        # Classify first, then validate a derived location before following it.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
     if runs_dir.name == "episodes" and runs_dir.parent.name == ".noesis":
         return runs_dir.parent
     if runs_dir.name == ".noesis":
         return runs_dir
     candidate = runs_dir / ".noesis"
     # Prefer an explicit runs_dir even if it does not yet exist.
-    if candidate.exists():
+    if present(candidate):
         return candidate
-    if runs_dir.exists():
-        if (runs_dir / "episodes").exists():
+    if present(runs_dir):
+        if present(runs_dir / "episodes"):
             return runs_dir
         return candidate
     # runs_dir missing: treat it as authoritative and create under it
     return candidate
+
+
+def _physical_directory(path: Path) -> Path:
+    """Anchor a configured directory, allowing a missing suffix, never a broken link."""
+    if ".." in path.parts:
+        # Validate the prefix before cancelling a component. Non-strict
+        # resolve would discard broken links and regular files before "..".
+        index = path.parts.index("..")
+        prefix = _physical_directory(Path(*path.parts[:index]))
+        return _physical_directory(prefix.parent.joinpath(*path.parts[index + 1:]))
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if path.parent == path:
+            raise
+        return _physical_directory(path.parent) / path.name
+    # Validate the actual walk, including any components inside a link.
+    if stat.S_ISLNK(info.st_mode):
+        info = path.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(str(path))
+    return path.resolve(strict=True)
+
+
+def _eligible_episode_roots(root: Path) -> tuple[Path, ...]:
+    """S2 physical membership. Independent of migration and collision inventories."""
+    episodes = root / "episodes"
+    candidates: tuple[Path, ...]
+    if root.name == ".noesis":
+        workspace = root.parent
+        candidates = (episodes, workspace, workspace / "runs", root / "runs", episodes / "runs")
+    else:
+        candidates = (episodes, root / "runs")
+
+    # A link between eligible roots adds no member. Do not inspect a foreign
+    # target just to determine whether an excluded location contains evidence.
+    roots: list[Path] = []
+    aliases: dict[Path, Path] = {}
+    for path in candidates:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if path == episodes:
+                roots.append(path)
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            link = path.readlink()
+            # Only leading parent components are safe to collapse without
+            # traversing intervening (possibly linked) directories.
+            parts = link.parts
+            while parts and parts[0] == "..":
+                parts = parts[1:]
+            target = Path(os.path.normpath(path.parent / link))
+            if path == episodes or ".." in parts or target not in candidates:
+                raise OSError(f"unsafe episode root: {path}")
+            aliases[path] = target
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(str(path))
+        roots.append(path)
+    for source in aliases:
+        target = source
+        visited: set[Path] = set()
+        while target in aliases:
+            if target in visited:
+                raise OSError(f"cyclic episode root: {source}")
+            visited.add(target)
+            target = aliases[target]
+        target.stat()  # A dangling redirect is not an absent optional root.
+    return tuple(roots)
+
+
+def _native_name(path: Path, expected: str) -> Path:
+    """Normalize a conventional suffix only when the volume equates the names."""
+    if path.name != expected and path.name.casefold() == expected:
+        conventional = path.with_name(expected)
+        try:
+            if os.path.samestat(path.lstat(), conventional.lstat()):
+                return conventional
+        except FileNotFoundError:
+            pass
+    return path
+
+
+def _episode_read_paths(runs_dir: Path) -> NoesisPaths:
+    """Resolve stock episode locations without probing process or migration history."""
+    configured = _physical_directory(runs_dir.expanduser().absolute())
+    configured = _native_name(configured, "episodes")
+    if configured.name == "episodes":
+        configured = _native_name(configured.parent, ".noesis") / configured.name
+    configured = _native_name(configured, ".noesis")
+    root = _native_name(_physical_directory(_runtime_root(configured, episode_only=True)), ".noesis")
+    canonical, *legacy = _eligible_episode_roots(root)
+    return NoesisPaths(root, canonical, root / "processes", root / "index", tuple(legacy))
 
 
 def legacy_episode_roots(
