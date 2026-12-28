@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, Sequence
 from uuid import uuid4
@@ -26,6 +28,7 @@ from .infrastructure.tool_invocation.repositories import (
     FileApprovalDecisionRepository,
     FilePreparedInvocationRepository,
 )
+from .io import _check_artifact, _check_directory, _episode_dir, _episode_layout
 from .trace.events import read_events
 from .usecases.run_lifecycle import RunLifecycleService, create_run_lifecycle_service
 from .usecases.tool_invocation.models import ToolInvocationInput
@@ -89,24 +92,43 @@ def prepare_subprocess(
         return prepare_file_command(task, request_factory=propose, context=session.context)
 
 
+def _validate_episode_id(episode_id: str) -> None:
+    if not episode_id.startswith("ep_") or Path(episode_id).name != episode_id:
+        raise ValueError("expected an episode ID")
+
+
 def _service(episode_id: str) -> RunLifecycleService:
     from . import session_provider
 
-    if not episode_id.startswith("ep_") or Path(episode_id).name != episode_id:
-        raise ValueError("expected an episode ID")
+    _validate_episode_id(episode_id)
     return create_run_lifecycle_service(context=session_provider().current().context, workspace=None)
 
 
-def _pending(episode_id: str, service: RunLifecycleService) -> tuple[Path, dict[str, Any]]:
+def _pending(
+    episode_id: str, service: RunLifecycleService, *, identity: os.stat_result | None = None,
+) -> tuple[Path, dict[str, Any]]:
     root = service.resolve_run_dir(episode_id)
     events = read_events(root)
     latest = next((e for e in reversed(events) if e.get("event_type") == "run.checkpoint"), None)
     if latest is None or not checkpoint_review(events):
         raise ApprovalDecisionBindingError("no checkpointed file command to review")
+    if identity is not None:
+        for name in ("events.jsonl", "state.json", "final.json", "manifest.json",
+                     "learn.jsonl", "summary.json", "prompts.jsonl"):
+            _check_artifact(root, name, identity=identity)
+        checkpoint_id = latest["payload"]["checkpoint_id"]
+        if re.fullmatch(r"chk_[A-Za-z0-9_-]+", checkpoint_id):
+            _check_artifact(root, Path("checkpoints") / checkpoint_id / "checkpoint.json", identity=identity)
     checkpoint = service.load_checkpoint_for_resume(
         episode_id, checkpoint_id=latest["payload"]["checkpoint_id"]
     )
     fingerprint = checkpoint_review(events[: checkpoint.event_offset])
+    if identity is not None:
+        directory = _check_artifact(root, "tool_invocations/prepared", identity=identity)
+        if directory.exists():
+            for path in directory.iterdir():
+                if path.name.endswith(".json"):
+                    _check_artifact(root, path.relative_to(root), identity=identity)
     prepared = FilePreparedInvocationRepository(run_dir=root).load_pending_for_run(run_id=episode_id)
     if not fingerprint or prepared is None:
         raise ApprovalDecisionBindingError("no pending file command")
@@ -122,7 +144,19 @@ def _pending(episode_id: str, service: RunLifecycleService) -> tuple[Path, dict[
 
 def pending_review(episode_id: str) -> dict[str, Any]:
     """Return a detached JSON snapshot for presentation and subsequent submission."""
-    _, review = _pending(episode_id, _service(episode_id))
+    _validate_episode_id(episode_id)
+    layout = _episode_layout()
+    root = _episode_dir(episode_id, layout)
+    if root is None:
+        raise FileNotFoundError(f"run '{episode_id}' was not found")
+    identity = root.lstat()
+    _check_artifact(root, "events.jsonl", identity=identity)
+
+    # Pin validation to this read location only. Submission must independently
+    # acquire admission and recompute the review under its own binding.
+    service = RunLifecycleService(layout=layout, bound_run_dir=root)
+    _, review = _pending(episode_id, service, identity=identity)
+    _check_directory(root, identity)
     return json.loads(canonical_json(review))
 
 
