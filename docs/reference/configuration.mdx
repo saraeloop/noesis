@@ -108,7 +108,7 @@ Reserved/unused in v1.0.0. Parsed into the runtime config but not read by the CL
 
 ### timeout_sec
 
-Episode timeout in seconds.
+Timeout setting in seconds. An ordinary synchronous adapter passed to `ns.solve` can keep running beyond this interval and return successfully. Enforce deadlines at the tool or service boundary and check for external effects before retrying.
 
 | Source | Setting |
 | --- | --- |
@@ -179,7 +179,7 @@ Controls intuition advisory posture.
 
 ### direction_min_confidence
 
-Minimum confidence threshold for applying plan directives.
+A configurable confidence value recorded with Direction settings. In the published meta planner, advice below this value can still affect the plan. Do not use it as an enforcement threshold or assume an adapter followed the guidance.
 
 | Source | Setting |
 | --- | --- |
@@ -300,7 +300,7 @@ Mode for prompt provenance storage.
 | Value | Description |
 | --- | --- |
 | `full` | Store full prompt content |
-| `hash_only` | Store only content hashes (default) |
+| `hash_only` | Keep a fingerprint and metadata, including any supplied tags. Omit prompt text, templates and variables (default) |
 | `redacted` | Store redacted content |
 
 <Warning>

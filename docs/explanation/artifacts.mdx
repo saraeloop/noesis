@@ -38,61 +38,35 @@ For `action_candidate_id`, the runtime preserves a nonempty ID supplied by the c
 
 ## summary.json
 
-The summary captures episode outcomes, metrics, and cross-references.
+The summary captures episode outcomes, metrics, and cross-references. A paused run can lack a summary. For completed runs, read the invocation, workspace checks and terminal evidence together.
+
+| Question | Evidence |
+| --- | --- |
+| Did the adapter report success? | Check `adapter_result` and the recorded actions. Check external changes at their destination. |
+| Did the declared checks pass? | Inspect `verification.provided`, `passed`, `error` and the assertions. A successful invocation without checks can produce `success_unverified`. |
+| Did the run meet the checked goal? | A failed assertion can yield `goal_not_achieved` even after adapter success. In [the final record](/reference/final#outcome-mapping), `failed` with `verified` means the checks ran and failed. |
+| Did governance stop the action? | In summary version `1.3.0` a terminal veto can appear as `adapter_result="skipped"` and `outcome="error"`. Inspect the final attempt’s enforced decision, termination and available state and final evidence. An error or a positive veto count alone cannot establish a veto. |
+
+A policy evaluation error can also prevent invocation. A previous pause may contribute to the veto count even when continuation later succeeds. Keep the original evidence intact.
 
 ### Schema
+
+The [summary example](#reading-summaries) below uses the built-in workflow without workspace assertions. These selected fields show why a successful invocation can leave the goal unverified.
 
 ```json
 {
   "schema_version": "1.3.0",
-  "episode_id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
-  "task": "Draft release notes for v1.2.0",
-  "seed": 42,
-  "started_at": "2024-01-15T10:30:00Z",
-  "duration_sec": 5.12,
-  "flags": {
-    "intuition": true,
-    "mode": "meta",
-    "using": "langgraph",
-    "direction": {
-      "applied": 1,
-      "vetoed": 0,
-      "policy": "SafetyPolicy@1.0",
-      "threshold": 0.75,
-      "last_diff": [
-        "plan.steps[0].params.limit: null → 100"
-      ]
-    }
-  },
-  "ports": {
-    "model": "openai:gpt-4o-mini"
-  },
-  "agents_config_hash": "sha256:9f7d...",
-  "answer": {},
-  "metrics": {
-    "success": 1,
-    "plan_count": 2,
-    "act_count": 3,
-    "reflect_count": 1,
-    "veto_count": 0,
-    "latencies": {
-      "first_action_ms": 150,
-      "total_ms": 5000
-    }
-  },
-  "insight": {
-    "plan_adherence": 0.95,
-    "tool_coverage": 1.0,
-    "branching_factor": 2
-  },
-  "tags": {
-    "environment": "staging",
-    "team": "platform"
+  "task": "Inspect a sample task",
+  "adapter_result": "success",
+  "outcome": "success_unverified",
+  "verification": {
+    "provided": false,
+    "passed": null,
+    "error": null,
+    "assertions": []
   }
 }
 ```
-
-### Key fields
 
 | Field | Description |
 | --- | --- |
@@ -113,18 +87,15 @@ The summary captures episode outcomes, metrics, and cross-references.
 ```python
 import noesis as ns
 
-from noesis.io import last
-episode_id = last()
+episode_id = ns.run("Inspect a sample task", intuition=False)
 summary = ns.summary.read(episode_id)
-
-print(f"Task: {summary['task']}")
-print(f"Success: {summary['metrics']['success']}")
-print(f"Actions: {summary['metrics']['act_count']}")
+print(summary["adapter_result"], summary["outcome"])
+print(summary["verification"])
 ```
 
 ## state.json
 
-The state captures the cognitive context at the end of the episode.
+State records the runtime’s projection of the episode. A checkpoint can capture an intermediate state.
 
 ### Schema
 
@@ -224,7 +195,7 @@ The state captures the cognitive context at the end of the episode.
 
 | Status | Meaning |
 | --- | --- |
-| `ok` | Completed successfully |
+| `ok` | Execution completed. Check the summary separately for a failed goal. |
 | `error` | Failed with error |
 | `vetoed` | Blocked by policy |
 | `aborted` | Manually stopped |
@@ -233,35 +204,29 @@ The state captures the cognitive context at the end of the episode.
 
 ### Reading state
 
+Continue with the episode ID from [Reading summaries](#reading-summaries) in the same interpreter.
+
 ```python
-import noesis as ns
-
-from noesis.io import last
-episode_id = last()
-from pathlib import Path
 import json
-from noesis.io import paths
+from pathlib import Path
 
-state_path = Path(paths(episode_id)["dir"]) / "state.json"
+state_path = Path(ns.paths(episode_id)["dir"]) / "state.json"
 state = json.loads(state_path.read_text(encoding="utf-8"))
-
-print(f"Goal: {state['goal']['task']}")
-print(f"Steps: {len(state['plan']['steps'])}")
-print(f"Status: {state['outcomes']['status']}")
+print(state["outcomes"]["status"])
 ```
 
 ## events.jsonl
 
-The event timeline records every phase transition with timing and lineage.
+The timeline contains the events emitted for this episode. Timing and causal links depend on the event.
 
 ### Format
 
-Events are stored as newline-delimited JSON (JSONL):
+Each line is a separate JSON object. This excerpt shows selected fields from three events.
 
-```json
-{"id": "evt_1", "phase": "observe", "payload": {...}, "metrics": {...}}
-{"id": "evt_2", "phase": "interpret", "payload": {...}, "caused_by": "evt_1", "metrics": {...}}
-{"id": "evt_3", "phase": "plan", "payload": {...}, "caused_by": "evt_2", "metrics": {...}}
+```jsonl
+{"phase":"observe"}
+{"phase":"interpret"}
+{"phase":"plan"}
 ```
 
 ### Event structure
@@ -326,33 +291,21 @@ The `phase` field stores the phase emitted into the trace.
 
 ### Reading events
 
+Use the same `episode_id` from [Reading summaries](#reading-summaries).
+
 ```python
-import noesis as ns
-
-from noesis.io import last
-episode_id = last()
-events = list(ns.events.read(episode_id))
-
-# Filter by phase
-plan_events = [e for e in events if e["phase"] == "plan"]
-act_events = [e for e in events if e["phase"] == "act"]
-
-# Reconstruct causal chain
-for event in events:
-    print(f"{event['phase']}: caused_by={event.get('caused_by', 'none')}")
+for event in ns.events.read(episode_id):
+    print(event["phase"], event.get("caused_by"))
 ```
 
 ### CLI access
 
+Use the ID captured in the [quickstart](/quickstart#run-your-first-episode). The JSON stream contains one event per line. Filter each object directly with `jq`.
+
 ```bash
-# All events
-noesis events ep_abc123
-
-# Filter by phase
-noesis events ep_abc123 --phase act
-
-# As JSON
-noesis events ep_abc123 -j | jq '.[] | select(.phase == "plan")'
+noesis events "$EP_ID"
+noesis events "$EP_ID" --phase act
+noesis events "$EP_ID" -j | jq 'select(.phase == "plan")'
 ```
 
 ## final.json
@@ -405,12 +358,7 @@ A typed actuator failure takes precedence over a normal return. A failed invocat
 
 ### Artifact immutability guarantees
 
-Individual JSON replacements use this pattern. Appended event records and the episode as a whole have separate write boundaries.
-1. Write to temporary file
-2. Call `fsync()` to ensure durability
-3. Atomic rename to final path
-
-This ensures no partial writes survive system crashes.
+An individual file replacement, an append to the event log and the finalization of a bundle have different write boundaries. A crash can leave incomplete evidence. Preserve the original files and investigate missing or malformed records before attempting recovery.
 
 ### Verifying integrity
 
@@ -537,33 +485,15 @@ if learn_path.exists():
 
 ## prompts.jsonl (opt-in)
 
-When prompt provenance is enabled (ADR-005, experimental), all prompts are recorded for debugging and auditing.
+With `ns.set(prompt_provenance_enabled=True)`, the recorder captures instrumented prompts. An adapter’s private model calls can remain invisible. The presence of this file cannot establish complete coverage or total token costs.
 
-### Schema
+Each entry identifies the episode, phase, agent, timestamp, mode and prompt fingerprint. Other fields depend on the caller and the [recording mode](/reference/configuration#prompt_provenance_mode).
 
-```json
-{
-  "prompt_id": "pmt_abc123",
-  "timestamp": "2024-01-15T10:30:01Z",
-  "model": "gpt-4",
-  "template": "Generate release notes for:\n{changelog}",
-  "variables": {"changelog": "..."},
-  "response": "## Release Notes...",
-  "tokens": {"input": 150, "output": 200},
-  "latency_ms": 1250
-}
-```
+- `hash_only` omits rendered text, templates and variables.
+- `redacted` replaces prompt text with a redacted representation and omits variables.
+- `full` can retain sensitive content.
 
-<Warning>
-**Experimental feature (ADR-005)**: Enable prompt logging carefully—prompts may contain sensitive data. Use `ns.set(prompt_provenance_enabled=True)` (not `log_prompts`) only when needed for debugging or compliance.
-</Warning>
-
-### Use cases
-
-- **Debugging**: Trace exactly what prompts were sent to LLMs
-- **Compliance**: Audit trail for regulated industries
-- **Cost analysis**: Track token usage per episode
-- **Prompt optimization**: Analyze prompt patterns across runs
+Protect recorded metadata and the rest of the episode even when prompt text is omitted.
 
 ## Storage configuration
 
