@@ -442,7 +442,7 @@ config = ns.get()  # returns a mapping of current config values
 
 `runs_dir` points to the episodes root directory (for example, `.noesis/episodes`).
 
-Common keys: `runs_dir`, `planner_mode` (`meta`/`minimal`), `direction_min_confidence`, `governance_mode` (`off`/`audit`/`enforce`), `governance_failure_policy`, `governance_timeout_ms` (reserved/unused), `governance_pause_on_veto`, `policy_aliases`, `learn_home`, `learn_mode`, `learn_auto_apply_min_confidence`, `learn_auto_apply_min_successes`, `intuition_mode`, `timeout_sec`, `prompt_provenance_enabled`, `prompt_provenance_mode`, `agents` (reserved/unused), `tasks` (reserved/unused).
+Common keys: `runs_dir`, `planner_mode` (`meta`/`minimal`), `direction_min_confidence`, `governance_mode` (`off`/`audit`/`enforce`), `governance_failure_policy`, [`governance_timeout_ms`](/reference/configuration#governance_timeout_ms), `governance_pause_on_veto`, `policy_aliases`, `learn_home`, `learn_mode`, `learn_auto_apply_min_confidence`, `learn_auto_apply_min_successes`, `intuition_mode`, `timeout_sec`, `prompt_provenance_enabled`, `prompt_provenance_mode`, `agents` (reserved/unused), `tasks` (reserved/unused).
 
 <Note>
 Use `ns.get()` to read config. `ns.config()` is not part of the public module API.
@@ -511,16 +511,21 @@ Fields include `kind`, `advice`, `confidence`, `policy_id`, `policy_version`, `p
 
 ### NoesisVeto
 
-Raised when a policy vetoes an episode.
+An enforced veto of a call through `ns.governed_act` raises `ns.NoesisVeto`. An executor exception can also surface as `ns.NoesisVeto` after invocation. Inspect the execution evidence before retrying. Ordinary `ns.run` and `ns.solve` return an episode ID on a terminal veto. Read the decision and the terminal evidence for that ID.
 
 ```python
-from noesis.exceptions import NoesisVeto
+import noesis as ns
 
-try:
-    ns.run("DELETE * FROM users", intuition=True)
-except NoesisVeto as e:
-    print(f"Vetoed: {e}")
+ns.set(governance_mode="enforce", governance_pause_on_veto=False)
+episode_id = ns.run("Review a synthetic DANGER report", intuition=False)
+events = list(ns.events.read(episode_id))
+decision = next(e["payload"] for e in events if e["phase"] == "governance")
+assert decision["decision"] == "veto" and decision["enforced"]
+assert not any(e["phase"] == "act" for e in events)
+print(episode_id, decision["rule_id"])
 ```
+
+The demonstration rule is `rules.veto.danger`. A task containing only a sensitive verb such as `DELETE` can produce an audit decision and proceed. Keep application authorization separate.
 
 ## Governance
 
@@ -580,8 +585,7 @@ Configure episode governance with `ns.set(governance_mode="enforce", governance_
 
 ### Governed side effects (pre-act gating)
 
-`ns.governed_act(...)` is the operating-system boundary for side effects.
-It executes through the same canonical runtime boundary used by `ns.run(...)` and `ns.solve(...)` (same finalization and sealing rules).
+`ns.governed_act(...)` mediates a call to a registered executor. It cannot intercept other operating system calls or confine the executor. The example uses a stub that returns a dictionary without running a shell command.
 
 Event paths:
 
@@ -596,12 +600,13 @@ Artifact constraints:
 
 ```python
 import noesis as ns
-from noesis.exceptions import NoesisVeto
+
 
 def run_shell(*, command: str, cwd: str | None = None, timeout_ms: int | None = None):
     return {"stdout": "ok", "stderr": "", "exit_code": 0, "command": command}
 
-ns.set(shell_executor=run_shell)
+
+ns.set(shell_executor=run_shell, governance_mode="enforce", governance_pause_on_veto=False)
 
 try:
     result = ns.governed_act(
@@ -614,9 +619,9 @@ try:
         },
     )
     print(result)
-except NoesisVeto as veto:
-    # Raised only when governance is enforcing and the action is vetoed.
-    print(f"Blocked by governance: {veto.advice}")
+except ns.NoesisVeto as veto:
+    # Inspect the decision and execution evidence before inferring dispatch.
+    print(f"Veto reported: {veto.advice}")
 ```
 
 Supported `kind` values:
@@ -637,16 +642,16 @@ If the matching executor is not configured, `ns.governed_act(...)` raises `Value
 
 ### Prepared subprocess approval
 
-Version 1.1.0 exposes `from noesis import approvals`. This path uses the current session and the same [lifecycle](#run-lifecycle-apis) and sealing code as ordinary runs.
+Import the public helpers with `from noesis import approvals`. This path uses the current session and the same [lifecycle](#run-lifecycle-apis) and sealing code as ordinary runs.
 
 | Call | Contract |
 | --- | --- |
 | `approvals.prepare_subprocess(task, *, argv, target, timeout_ms=30000)` | Return an episode ID. Supply a local executable path and arguments as strings. The runtime resolves the executable and target, appends the target to argv, sets cwd to its parent, passes an empty environment and schedules zero retries. |
 | `approvals.pending_review(episode_id)` | Return a detached JSON-compatible dictionary with `checkpoint_id`, `invocation` and `review_fingerprint`. A policy veto without a prepared command raises `approvals.ApprovalDecisionBindingError`. |
-| `approvals.record_decision(episode_id, *, review, approver_id, approved, expires_at=None)` | Submit the original snapshot and an externally authorized boolean decision. Approval requires a timezone-aware datetime. False rejects or revokes. Return a decision ID. A mismatched snapshot raises `approvals.ApprovalDecisionBindingError`. |
+| `approvals.record_decision(episode_id, *, review, approver_id, approved, expires_at=None)` | Submit the original snapshot and an externally authorized boolean decision. For `approved=True`, pass a timezone-aware `expires_at` in the future so the grant is usable. For `approved=False`, omit it to reject or revoke. Return a decision ID. A mismatched snapshot raises `approvals.ApprovalDecisionBindingError`. |
 | `ns.resume_run(episode_id, checkpoint_id=review["checkpoint_id"])` | Continue the prepared action after planning if authorized. Return the same ID even when waiting. A sealed retry raises `approvals.RunSealedError`. |
 
-See the [review example and trust assumptions](/guides/human-in-the-loop). Coverage is per invocation. The host must authenticate reviewers, protect local records and serialize episode access. Concurrent resume is unsupported and can duplicate effects. A decision can cover later checkpoints of the same episode and prepared draft, including after the reviewed file baseline is restored. The current decision, expiry and material binding are checked again at dispatch. The file argument does not confine the process.
+See the [review example and trust assumptions](/guides/human-in-the-loop). Coverage is per invocation. The host must authenticate reviewers, protect local records and serialize episode access. See [local episode access](#local-episode-access) for busy operations, unresolved attempts and the limits of local coordination. A decision can cover later checkpoints of the same episode and prepared draft, including after the reviewed file baseline is restored. The current decision, expiry and material binding are checked again at dispatch. The file argument does not confine the process.
 
 - **Enforced** applies to this prepared subprocess. Noēsis can prevent dispatch.
 - **Observed** applies when Noēsis receives execution evidence without assured control of the reported behavior, such as an adapter's outer result.
