@@ -150,3 +150,63 @@ def test_partialmethod_preserves_hidden_keyword_collision() -> None:
 
     payload = {"command": "record"}
     assert invoke_executor(Executor(), payload) == ("bound", payload, {})
+
+
+def test_dispatcher_rejects_awaitable_before_return() -> None:
+    class Pending:
+        def __await__(self):
+            pytest.fail("drove awaitable")
+
+    with pytest.raises(TypeError, match="awaitable"):
+        invoke_executor(lambda payload: Pending(), {"command": "record"})
+
+
+def test_executor_inspection_does_not_call_dynamic_attribute_handler() -> None:
+    calls = []
+
+    class Executor:
+        def __call__(self, command):
+            calls.append(command)
+            return "ok"
+
+        __getattr__ = __call__
+
+    assert invoke_executor(Executor(), {"command": "record"}) == "ok"
+    assert calls == ["record"]
+
+
+def test_partial_subclass_can_override_an_async_target() -> None:
+    async def work(command):
+        pytest.fail("async entry")
+
+    class Sync(partial):
+        def __call__(self, command):
+            return command
+
+    assert invoke_executor(Sync(work), {"command": "record"}) == "record"
+
+
+def test_partial_as_call_descriptor_respects_overrides_and_callable_targets() -> None:
+    async def work(command):
+        pytest.fail("async entry")
+
+    class Sync(partial):
+        def __call__(self, command):
+            return command
+
+    class Async(partial):
+        async def __call__(self, command):
+            pytest.fail("async override")
+
+    class Handler:
+        async def __call__(self, command):
+            pytest.fail("async target")
+
+    class Executor:
+        __call__ = Sync(work)
+
+    assert invoke_executor(Executor(), {"command": "record"}) == "record"
+    for target in (Async(str), partial(Handler())):
+        Executor.__call__ = target
+        with pytest.raises(TypeError, match="require a synchronous executor"):
+            invoke_executor(Executor(), {"command": "record"})
