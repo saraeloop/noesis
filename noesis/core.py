@@ -78,10 +78,12 @@ from .usecases.episode_runner import (
     ResumeAnchor,
     EpisodeRunner,
 )
+from .usecases.actuation.evidence import project_payload
 from .usecases.governed_actuation import (
     EpisodeActuationBindings,
     GovernedActionActuator,
     build_governed_actuation_bindings,
+    parse_governed_redaction,
 )
 from .usecases.tool_invocation.execute_prepared_tool_invocation import require_bound_approval
 from .usecases.tool_invocation.review import FILE_COMMAND, ReviewGuard, checkpoint_review, governance_tags
@@ -630,7 +632,9 @@ def governed_act(
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     tags_dict = deepcopy(tags or {})
     payload_dict = dict(payload)
-    adapter_label = _resolve_governed_adapter_label(kind, payload_dict)
+    redaction_spec = parse_governed_redaction(redaction)
+    evidence = project_payload(payload_dict, redaction_spec)
+    adapter_label = _resolve_governed_adapter_label(kind, evidence.payload)
     raw_using_label = adapter_label
     with _bootstrap_episode(
         task=goal,
@@ -648,12 +652,13 @@ def governed_act(
         actuation_bindings = build_governed_actuation_bindings(
             kind=kind,
             payload=payload_dict,
-            tool_label=_resolve_governed_tool_label(kind, payload_dict, adapter_label),
+            tool_label=_resolve_governed_tool_label(kind, evidence.payload, adapter_label),
+            evidence=evidence,
             executor=executor,
             state_hash_resolver=lambda: _governed_state_hash(setup.ctx.run_dir),
             provenance=provenance,
             risk_tags=risk_tags,
-            redaction=redaction,
+            redaction=redaction_spec.to_dict(),
         )
         actuator = actuation_bindings.actuator
         if not isinstance(actuator, GovernedActionActuator):
