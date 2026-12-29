@@ -8,6 +8,8 @@ from typing import Any, Callable, Mapping, Sequence
 from noesis.domain.action_candidates import ActionCandidate, RedactionSpec
 from noesis.domain.planner.interfaces import ActuationResult, Actuator
 from noesis.domain.state import NoesisState, PlanStep
+from noesis.domain.tool_contract.redaction import REDACTED_VALUE
+from noesis.usecases.actuation.evidence import ActionEvidence, project_payload
 from noesis.usecases.actuation.executor import prepare_executor_call
 from noesis.usecases.actuation.governed_actuator import ActionCandidateBuilder
 
@@ -28,6 +30,7 @@ class GovernedActionActuator:
     payload: Mapping[str, Any]
     tool_label: str
     executor: Callable[..., Any]
+    evidence: ActionEvidence
     result: Any | None = None
     error: Exception | None = None
     invoked: bool = False
@@ -40,13 +43,14 @@ class GovernedActionActuator:
         state: NoesisState,
         event_bus: Any,
     ) -> ActuationResult:
+        excerpt = governed_input_excerpt(goal=request.goal, payload=self.evidence.payload)
         try:
             call = prepare_executor_call(self.executor, self.payload)
         except Exception as exc:  # noqa: BLE001
             self.error = exc
             return ActuationResult(
                 status="error",
-                summary=str(exc),
+                summary=REDACTED_VALUE if self.evidence.protected else str(exc),
                 metrics={"success": 0.0},
                 reasons=["executor_preflight_error"],
                 success=False,
@@ -59,20 +63,20 @@ class GovernedActionActuator:
         reasons: list[str] = []
         try:
             self.result = call()
-            summary = str(self.result)[:400]
+            summary = REDACTED_VALUE if self.evidence.protected else str(self.result)[:400]
             reasons.append("executor_ok")
         except Exception as exc:  # noqa: BLE001
             self.error = exc
             status = "error"
             success = False
-            summary = str(exc)
+            summary = REDACTED_VALUE if self.evidence.protected else str(exc)
             reasons.append("executor_error")
 
         step_id = plan[-1].id if plan else None
         action = state.record_action(
             kind=self.kind,
             tool=self.tool_label,
-            input_excerpt=governed_input_excerpt(goal=request.goal, payload=self.payload),
+            input_excerpt=excerpt,
             result_status="ok" if success else "error",
             step_id=step_id,
         )
@@ -135,6 +139,7 @@ def build_governed_actuation_bindings(
     provenance: Mapping[str, Any] | None,
     risk_tags: Sequence[str] | None,
     redaction: Mapping[str, Any] | None,
+    evidence: ActionEvidence | None = None,
 ) -> EpisodeActuationBindings:
     """Create the governed actuation bindings for a canonical runtime episode."""
 
@@ -145,6 +150,7 @@ def build_governed_actuation_bindings(
             payload=payload_copy,
             tool_label=tool_label,
             executor=executor,
+            evidence=evidence or project_payload(payload_copy, parse_governed_redaction(redaction)),
         ),
         action_candidate_builder=GovernedActionCandidateFactory(
             state_hash_resolver=state_hash_resolver,

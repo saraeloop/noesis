@@ -8,11 +8,12 @@ events, and returns a decision suitable for side-effectful adapters.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Callable, Dict, Literal, Sequence
+from typing import Dict, Literal, Sequence
 from uuid import UUID
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
 from noesis.domain.action_candidates import ActionCandidate
+from noesis.domain.tool_contract import REDACTED_VALUE
 from noesis.domain.faculties.governance import (
     GovernanceDecision,
     GovernanceFailurePolicy,
@@ -26,6 +27,7 @@ from noesis.domain.planner.interfaces import EventBus
 from noesis.domain.state import PlanStep
 from noesis.diagnostics.validators import is_valid_sha256_state_hash
 from noesis.runtime.artifacts.ids import action_candidate_uuid, governance_uuid
+from noesis.usecases.actuation.evidence import project_payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,10 +64,12 @@ def govern_pre_act_action(
     _validate_state_ref(candidate.state_ref)
     _validate_state_hash(candidate.state_hash)
     candidate = _ensure_candidate_id(candidate, episode_id=episode_id)
+    evidence = project_payload(candidate.payload, candidate.redaction)
+    recorded = evidence.for_record(candidate)
 
     mode = governance_mode or GovernanceMode.OFF
     if governance_policy is None or mode is GovernanceMode.OFF:
-        candidate_event_id = event_bus.emit_action_candidate(candidate=candidate, caused_by=caused_by)
+        candidate_event_id = event_bus.emit_action_candidate(candidate=recorded, caused_by=caused_by)
         return ActionGateResult(
             candidate=candidate,
             candidate_event_id=candidate_event_id,
@@ -75,13 +79,16 @@ def govern_pre_act_action(
         )
 
     failure_policy = failure_policy or GovernanceFailurePolicy.default_for(mode)
+    # Input preparation failures must never be treated as fail-open policy errors.
+    policy_candidate = evidence.for_policy(candidate)
     governance_error: Dict[str, object] | None = None
     try:
         raw_result = _evaluate_governance(
             policy=governance_policy,
             goal=goal,
             plan=plan,
-            candidate=candidate,
+            candidate=policy_candidate,
+            protect_payload=evidence.protected,
             timeout_ms=timeout_ms,
         )
     except Exception as exc:  # noqa: BLE001
@@ -96,6 +103,10 @@ def govern_pre_act_action(
             policy_kind="rules",
             details={"error": governance_error},
         )
+        if evidence.protected:
+            # The original diagnostic is part of the governance fingerprint.
+            governance_error = {**governance_error, "message": REDACTED_VALUE}
+            raw_result = replace(raw_result, details={"error": governance_error})
 
     governance_result = with_governance_context(
         _with_stable_governance_id(raw_result, episode_id=episode_id),
@@ -124,7 +135,7 @@ def govern_pre_act_action(
         candidate_cause = blocked_direction_id
         governance_cause = blocked_direction_id
     candidate_event_id = event_bus.emit_action_candidate(
-        candidate=candidate,
+        candidate=recorded,
         caused_by=candidate_cause,
     )
     governance_event_id = event_bus.emit_governance(
@@ -198,30 +209,31 @@ def _evaluate_governance(
     policy: PreActGovernor,
     goal: str,
     plan: Sequence[PlanStep],
-    candidate: ActionCandidate | None = None,
+    candidate: ActionCandidate,
+    protect_payload: bool,
     timeout_ms: int | None,
 ) -> GovernanceResult:
-    evaluator = _resolve_action_evaluator(policy, candidate=candidate)
+    evaluate_action = getattr(policy, "evaluate_action", None)
+
+    def evaluate() -> GovernanceResult:
+        if not callable(evaluate_action):
+            return policy.evaluate(goal=goal, plan=plan)
+        result = evaluate_action(goal=goal, plan=plan, action=candidate)
+        if protect_payload:
+            # Free-form diagnostics can contain fragments or reformatted inputs.
+            # Retain the original verdict, rule, score and governance identifier.
+            return replace(result, message=REDACTED_VALUE, details=None)
+        return result
+
     if timeout_ms is None:
-        return evaluator(goal=goal, plan=plan)
+        return evaluate()
     timeout_sec = max(timeout_ms, 1) / 1000.0
     with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(evaluator, goal=goal, plan=plan)
+        future = executor.submit(evaluate)
         try:
             return future.result(timeout=timeout_sec)
         except FutureTimeoutError as exc:
             raise TimeoutError("governance_timeout") from exc
-
-
-def _resolve_action_evaluator(
-    policy: PreActGovernor,
-    *,
-    candidate: ActionCandidate | None,
-) -> Callable[..., GovernanceResult]:
-    evaluate_action = getattr(policy, "evaluate_action", None)
-    if callable(evaluate_action) and candidate is not None:
-        return lambda *, goal, plan: evaluate_action(goal=goal, plan=plan, action=candidate)
-    return lambda *, goal, plan: policy.evaluate(goal=goal, plan=plan)
 
 
 def _governance_error_payload(exc: Exception) -> Dict[str, object]:
