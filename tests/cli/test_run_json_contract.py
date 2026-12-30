@@ -132,6 +132,7 @@ def test_run_json_envelope_graceful_degradation(tmp_path) -> None:
     envelope = _build_run_envelope(
         episode_id="ep_test",
         episode_dir=episode_dir,
+        artifacts={"summary": "summary.json", "manifest": "manifest.json"},
         summary=minimal_summary,
         workspace=None,
         verify_provided=False,
@@ -170,6 +171,7 @@ def test_run_json_envelope_unknown_outcome_warning(tmp_path, capsys) -> None:
     _build_run_envelope(
         episode_id="ep_test",
         episode_dir=episode_dir,
+        artifacts={},
         summary=summary_with_bad_outcome,
         workspace=None,
         verify_provided=False,

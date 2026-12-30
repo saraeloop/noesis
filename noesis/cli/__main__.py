@@ -3,10 +3,12 @@ from __future__ import annotations
 from argparse import Namespace
 from pathlib import Path
 from typing import Iterator, Optional
+from collections.abc import Collection
 import io
 import json
 import os
 import re
+import stat
 import sys
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 
@@ -25,8 +27,10 @@ from noesis.cli.view_models import (
     build_episode_dashboard_from_payloads,
 )
 from noesis.cli.formatters import format_duration
-from noesis.cli.query import episode_events, iter_events, remote_events, remote_summary, ViewSource, view_source
-from noesis.io import _check_artifact
+from noesis.cli.query import (
+    ViewSource, episode_events, iter_events, read_summary, remote_events, remote_summary, view_source,
+)
+from noesis.io import _check_artifact, _check_directory
 from noesis.cli.terminal import display_row
 from noesis.cli.content.home import build_home_screen, RecentEpisode, LastEpisodeInfo
 from noesis.trace.schema import SUMMARY_SCHEMA_VERSION
@@ -194,10 +198,51 @@ def _normalize_cli_version(requested: str | None) -> tuple[str | None, int | Non
     return _CLI_SCHEMA_VERSION, None, None
 
 
+class _ReportError(Exception):
+    """Only bounded, caller-safe reasons may be included in the diagnostic."""
+
+
+def _run_artifacts(root: Path, identity: os.stat_result) -> dict[str, tuple[int, ...]]:
+    artifacts = {}
+    for name in ("summary.json", "events.jsonl", "state.json", "manifest.json"):
+        path = _check_artifact(root, name, identity=identity)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise _ReportError("unsafe artifact")
+        # Reading the summary can update access time. Compare only identity and change metadata.
+        artifacts[name] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return artifacts
+
+
+def _run_summary(
+    root: Path, identity: os.stat_result, episode_id: str, artifacts: Collection[str], *, nonterminal: bool,
+) -> dict:
+    if nonterminal:
+        # A later continuation must not supply this attempt's outcome.
+        return {}
+    if "manifest.json" not in artifacts:
+        raise _ReportError("manifest unavailable")
+    if "summary.json" not in artifacts:
+        raise _ReportError("summary unavailable")
+    summary = read_summary(root, identity=identity)
+    if not isinstance(summary, dict):
+        raise _ReportError("summary unavailable")
+    if summary.get("episode_id") != episode_id:
+        raise _ReportError("summary ID mismatch")
+    outcome = summary.get("outcome")
+    if not isinstance(outcome, str) or not outcome.strip():
+        raise _ReportError("outcome unavailable")
+    return summary
+
+
 def _build_run_envelope(
     *,
     episode_id: str,
     episode_dir: Path,
+    artifacts: dict[str, str],
     summary: dict,
     workspace: Path | None,
     verify_provided: bool,
@@ -224,13 +269,6 @@ def _build_run_envelope(
             capabilities.append("workspace_diff")
         if verification.get("snapshots") is not None:
             capabilities.append("snapshots")
-
-    artifacts: dict[str, object] = {}
-    for name in ("summary.json", "events.jsonl", "state.json", "manifest.json"):
-        path = episode_dir / name
-        if path.exists():
-            key = name.split(".")[0]
-            artifacts[key] = name
 
     invocation: dict[str, object] = {
         "argv": argv,
@@ -557,12 +595,14 @@ def run(
         ctx.ns.set(context=ctx.runtime_context, planner_mode=planner)
         planner_changed = True
     try:
-        episode_id = ctx.ns.run(
-            task=task,
-            context=ctx.runtime_context,
-            workspace=str(workspace) if workspace else None,
-            process=process,
-            verify=verify,
+        from noesis import _validate_task
+        from noesis.core import _run_impl
+
+        _validate_task(task)
+        run_context = _run_impl(
+            task=task, seed=0, intuition=True, tags=None, using=None,
+            context=ctx.runtime_context, workspace=workspace, process_name=process,
+            verify=verify, determinism=None, capture_identity=True,
         )
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"runner error: {exc}\n")
@@ -570,33 +610,50 @@ def run(
     finally:
         if planner_changed:
             ctx.ns.set(context=ctx.runtime_context, planner_mode=prior_planner)
-    summary = ctx.ns.summary.read(episode_id, context=ctx.runtime_context)
-    if not isinstance(summary, dict):
-        sys.stderr.write("runner error: missing summary\n")
-        raise typer.Exit(code=3)
+    episode_id = run_context.episode_id
+    root = run_context.run_dir
+    identity = run_context.directory_identity
+    try:
+        if identity is None:
+            raise _ReportError("directory identity unavailable")
+        inventory = _run_artifacts(root, identity)
+        summary = _run_summary(
+            root, identity, episode_id, inventory, nonterminal=run_context.nonterminal,
+        )
+        # Finish validation and rendering before emitting even a partial report.
+        output = io.StringIO()
+        warnings = io.StringIO()
+        if json_output:
+            with redirect_stderr(warnings):
+                envelope = _build_run_envelope(
+                    episode_id=episode_id,
+                    episode_dir=root,
+                    artifacts={Path(name).stem: name for name in inventory},
+                    summary=summary,
+                    workspace=workspace.expanduser().resolve() if workspace else None,
+                    verify_provided=bool(verify),
+                    argv=["noesis", "run", task],
+                )
+            output.write(json.dumps(envelope, separators=(",", ":"), ensure_ascii=True, allow_nan=False) + "\n")
+        else:
+            with redirect_stdout(output):
+                renderer.print_run_summary(episode_id, task, summary)
+        if _run_artifacts(root, identity) != inventory:
+            raise _ReportError("artifacts changed")
+        _check_directory(root, identity)
+        sys.stdout.write(output.getvalue())
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, _ReportError) else "episode evidence unavailable"
+        sys.stderr.write(
+            f"cannot report run {episode_id} ({reason}). Execution may already have occurred. "
+            "Check the original store before retrying.\n"
+        )
+        raise typer.Exit(code=3) from None
 
-    if json_output:
-        layout = resolve_noesis_paths(
-            workspace=workspace.expanduser().resolve() if workspace else None,
-            runs_dir=ctx.config_snapshot.runs_dir,
-        )
-        episode_dir = layout.episodes_dir / episode_id
-        envelope = _build_run_envelope(
-            episode_id=episode_id,
-            episode_dir=episode_dir,
-            summary=summary,
-            workspace=workspace.expanduser().resolve() if workspace else None,
-            verify_provided=bool(verify),
-            argv=["noesis", "run", task],
-        )
-        payload = json.dumps(envelope, separators=(",", ":"), ensure_ascii=True)
-        sys.stdout.write(payload + "\n")
-        outcome = summary.get("outcome")
-        if outcome in {"success", "success_unverified"}:
-            raise typer.Exit(code=0)
+    if warnings.tell():
+        sys.stderr.write(warnings.getvalue())
+    if json_output and summary.get("outcome") not in {"success", "success_unverified"}:
         raise typer.Exit(code=1)
-
-    renderer.print_run_summary(episode_id, task, summary)
 
 
 @app.command()

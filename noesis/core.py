@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Final, TYPE_CHECKING, Callable, Mapping, Sequence
+import os
 import threading
 import json
 from uuid import uuid4
@@ -747,6 +748,9 @@ class _EpCtx:
     ids: EpisodeIds
     run_dir: Path
     started_at: str
+    # Invocation-local reporting only. Never persisted or used to decide execution.
+    directory_identity: os.stat_result | None = None
+    nonterminal: bool = False
 
     @property
     def episode_id(self) -> str:
@@ -1005,6 +1009,7 @@ def _bootstrap_episode(
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
     sync_using: GraphSource | None = None,
+    capture_identity: bool = False,
 ) -> Iterator[_EpisodeRuntime]:
     config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
     cfg = config_port.get()
@@ -1018,8 +1023,9 @@ def _bootstrap_episode(
         # Keep factories inside admission, but reject async graphs before allocating a run.
         graph = _load_sync_graph(sync_using) if sync_using is not None else None
         run_dir = begin_episode(str(directory.parent), ids.episode_id, retries=0)
+        identity = run_dir.lstat() if capture_identity else None
         run_clock, now_fn = _init_clock(determinism)
-        ctx = _EpCtx(ids=ids, run_dir=run_dir, started_at=now_fn())
+        ctx = _EpCtx(ids=ids, run_dir=run_dir, started_at=now_fn(), directory_identity=identity)
         intuition_impl, intuition_enabled = _normalize_intuition(cfg.intuition_mode, intuition)
         verify_specs = normalize_verify(verify)
         workspace_identity_path = workspace_path or Path(cfg.runs_dir).expanduser().resolve().parent
@@ -1304,6 +1310,7 @@ def _run_episode(
                 metrics=result.outcome.metrics,
                 terminal=False,
             )
+            setup.ctx.nonterminal = True
             return setup.ctx.episode_id
 
         existing_events = read_events(setup.ctx.run_dir)
@@ -1360,7 +1367,8 @@ def _run_impl(
     verify: VerifyInput,
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
-) -> str:
+    capture_identity: bool = False,
+) -> _EpCtx:
     tags = deepcopy(tags)
     minimal_mode = using is None
     raw_using_label: Optional[str]
@@ -1383,8 +1391,10 @@ def _run_impl(
         determinism=determinism,
         process_name=process_name,
         sync_using=using,
+        capture_identity=capture_identity,
     ) as setup:
-        return _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=setup.sync_graph)
+        _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=setup.sync_graph)
+        return setup.ctx
 
 
 async def _run_episode_async(
@@ -1547,7 +1557,7 @@ def run(
         verify=verify_specs,
         determinism=determinism,
         process_name=process_name,
-    )
+    ).episode_id
 
 
 def run_using(
@@ -1577,7 +1587,7 @@ def run_using(
         verify=verify_specs,
         determinism=determinism,
         process_name=process_name,
-    )
+    ).episode_id
 
 
 async def run_using_async(
