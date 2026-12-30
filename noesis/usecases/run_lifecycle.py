@@ -11,7 +11,8 @@ from uuid import UUID, uuid4
 import json
 import re
 
-from noesis.context import RuntimeContext, get_config_snapshot
+from noesis.context import RuntimeContext
+from noesis.interfaces.config import ConfigSnapshot
 from noesis.domain.artifacts.immutability import ArtifactWriteMode
 from noesis.domain.run_lifecycle import (
     CHECKPOINT_SCHEMA_VERSION,
@@ -23,12 +24,12 @@ from noesis.domain.run_lifecycle import (
     RunSealedError,
     assert_valid_transition,
 )
-from noesis.infrastructure.episode_admission import admit_episode
+from noesis.infrastructure.episode_admission import EpisodeStorage, admit_episode, validate_episode_id
 from noesis.infrastructure.immutability import FinalizationSealStatus
 from noesis.runtime.artifacts.immutability import default_artifact_guard
 from noesis.runtime.artifacts.manifest import compute_sha256
 from noesis.runtime.events import runtime_lifecycle_event
-from noesis.runtime.paths import NoesisPaths, find_episode_dir, resolve_noesis_paths
+from noesis.runtime.paths import NoesisPaths, find_episode_dir
 from noesis.runtime.serialization import atomic_write_json, canonical_dumps
 from noesis.runtime.utils import now
 from noesis.trace.events import read_events
@@ -59,11 +60,13 @@ class RunLifecycleService:
     now_fn: Callable[[], str] = now
     id_factory: Callable[[], UUID] = uuid4
     bound_run_dir: Path | None = None
+    storage: EpisodeStorage | None = None
+    config: ConfigSnapshot | None = None
 
     @contextmanager
     def admit(self, run_id: str) -> Iterator[RunLifecycleService]:
         """Bind nested operations to the directory admitted by the outer caller."""
-        with admit_episode(self.layout, run_id) as directory:
+        with admit_episode(self.layout, run_id, storage=self.storage) as directory:
             self._check_attempts(directory)
             yield replace(self, bound_run_dir=directory)
 
@@ -426,13 +429,16 @@ def create_run_lifecycle_service(
     *,
     context: RuntimeContext | None,
     workspace: Path | None,
+    run_id: str | None = None,
 ) -> RunLifecycleService:
-    """Build a run lifecycle service from runtime configuration."""
+    """Bind episode membership independently of registry and migration history."""
+    if run_id is not None:
+        validate_episode_id(run_id)
     if context is None:
-        snapshot = get_config_snapshot()
-        layout = resolve_noesis_paths(workspace=workspace, runs_dir=snapshot.runs_dir)
-    else:
-        config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
-        resolver = context.require("layout", "layout/1.0")
-        layout = resolver.resolve(workspace=workspace, runs_dir=config_port.get().runs_dir)
-    return RunLifecycleService(layout=layout)
+        from noesis import session_provider
+
+        context = session_provider().current().context
+    config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
+    snapshot = config_port.get()
+    storage = EpisodeStorage.bind(context.require("layout", "layout/1.0"), snapshot.runs_dir, workspace)
+    return RunLifecycleService(layout=storage.members(), storage=storage, config=snapshot)

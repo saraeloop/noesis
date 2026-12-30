@@ -37,8 +37,22 @@ class NoesisPaths:
 
 def resolve_noesis_paths(*, workspace: Path | None, runs_dir: Path) -> NoesisPaths:
     base = _default_workspace(workspace, runs_dir)
+    primary = _primary_layout(workspace=base, runs_dir=runs_dir)
+    legacy_episodes = legacy_episode_roots(
+        workspace=base, runs_dir=runs_dir, root=primary.root, episodes_dir=primary.episodes_dir,
+    )
+    legacy_processes = legacy_process_roots(
+        workspace=base, runs_dir=runs_dir, root=primary.root, processes_dir=primary.processes_dir,
+    )
+    return NoesisPaths(
+        primary.root, primary.episodes_dir, primary.processes_dir, primary.index_dir,
+        tuple(legacy_episodes), tuple(legacy_processes),
+    )
+
+
+def _primary_layout(*, workspace: Path, runs_dir: Path) -> NoesisPaths:
     resolved_runs = runs_dir.expanduser().resolve()
-    root = resolve_noesis_root(workspace=base, runs_dir=resolved_runs)
+    root = resolve_noesis_root(workspace=workspace, runs_dir=resolved_runs)
     if resolved_runs.name == "episodes" and resolved_runs.parent.name == ".noesis":
         episodes_dir = resolved_runs
         processes_dir = resolved_runs.parent / "processes"
@@ -48,21 +62,7 @@ def resolve_noesis_paths(*, workspace: Path | None, runs_dir: Path) -> NoesisPat
     else:
         episodes_dir = root / "episodes"
         processes_dir = root / "processes"
-    legacy_episodes = legacy_episode_roots(workspace=base, runs_dir=runs_dir, root=root, episodes_dir=episodes_dir)
-    legacy_processes = legacy_process_roots(
-        workspace=base,
-        runs_dir=runs_dir,
-        root=root,
-        processes_dir=processes_dir,
-    )
-    return NoesisPaths(
-        root=root,
-        episodes_dir=episodes_dir,
-        processes_dir=processes_dir,
-        index_dir=root / "index",
-        legacy_episode_dirs=tuple(legacy_episodes),
-        legacy_process_dirs=tuple(legacy_processes),
-    )
+    return NoesisPaths(root, episodes_dir, processes_dir, root / "index")
 
 
 def resolve_noesis_root(*, workspace: Path, runs_dir: Path) -> Path:
@@ -198,14 +198,18 @@ def legacy_episode_roots(
     root: Path,
     episodes_dir: Path,
 ) -> tuple[Path, ...]:
-    candidates = [
+    candidates = _legacy_episode_candidates(workspace, runs_dir, root)
+    return _dedupe_paths(path for path in candidates if _is_legacy_root(path, root, episodes_dir))
+
+
+def _legacy_episode_candidates(workspace: Path, runs_dir: Path, root: Path) -> list[Path]:
+    return [
         runs_dir.expanduser().resolve(),
         runs_dir.expanduser().resolve() / "runs",
         workspace.expanduser().resolve() / "runs",
         root / "runs",
         root.parent / ".noesis" / "runs",
     ]
-    return _dedupe_paths(path for path in candidates if _is_legacy_root(path, root, episodes_dir))
 
 
 def legacy_process_roots(

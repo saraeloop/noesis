@@ -134,7 +134,7 @@ def _reserve(path: Path) -> tuple[int, int]:
 
 
 @contextmanager
-def try_episode_lock(path: Path) -> Iterator[None]:
+def try_episode_lock(path: Path) -> Iterator[tuple[int, int]]:
     """Reserve one persistent sidecar. Closing the handle releases its OS lock."""
     try:
         key = _reserve(path)
@@ -142,7 +142,7 @@ def try_episode_lock(path: Path) -> Iterator[None]:
         raise RunLifecycleError("cannot coordinate episode mutation") from exc
     owner = os.getpid()
     try:
-        yield
+        yield key
     finally:
         if os.getpid() == owner:
             with _guard:
