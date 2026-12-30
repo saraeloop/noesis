@@ -120,6 +120,10 @@ class SnapshotCaptureError(RuntimeError):
     """Raised when a snapshot capture fails due to IO issues."""
 
 
+class SnapshotTraversalError(SnapshotCaptureError):
+    """Directory enumeration was incomplete, even if all visible files were readable."""
+
+
 def _sorted_mapping(data: Mapping[str, str]) -> dict[str, str]:
     return {key: data[key] for key in sorted(data)}
 

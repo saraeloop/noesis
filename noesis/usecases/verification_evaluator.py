@@ -7,6 +7,10 @@ from noesis.domain.snapshot import Snapshot, SnapshotPolicy
 from noesis.domain.verification import (
     Assertion,
     AssertionContext,
+    AssertionResult,
+    FileContainsAssertion,
+    FileExistsAssertion,
+    OnlyModifiedAssertion,
     FileContentReader,
     SnapshotPaths,
     VerificationSummary,
@@ -21,6 +25,17 @@ __all__ = [
     "compute_outcome",
     "evaluate_verification",
 ]
+
+
+def _unavailable(assertion: Assertion) -> AssertionResult:
+    # Preserve the requested target without running custom checks or reading
+    # live content after an incomplete observation.
+    target: str | tuple[str, ...] | None = None
+    if isinstance(assertion, (FileExistsAssertion, FileContainsAssertion)):
+        target = str(assertion.path)
+    elif isinstance(assertion, OnlyModifiedAssertion):
+        target = tuple(map(str, assertion.paths))
+    return AssertionResult(assertion.name, target, False, "workspace_unavailable")
 
 
 def evaluate_verification(
@@ -47,7 +62,7 @@ def evaluate_verification(
             policy=policy,
             error=None,
         )
-    if pre is None or post is None:
+    if pre is None:
         return VerificationSummary(
             provided=True,
             passed=None,
@@ -56,6 +71,13 @@ def evaluate_verification(
             snapshots=None,
             policy=policy,
             error="workspace_unavailable",
+        )
+    if post is None:
+        return VerificationSummary(
+            provided=True,
+            passed=False,
+            assertions=tuple(_unavailable(assertion) for assertion in verify),
+            policy=policy,
         )
     diff = Snapshot.diff(pre, post)
     context = AssertionContext(snapshot=post, diff=diff, file_reader=file_reader)

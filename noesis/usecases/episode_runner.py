@@ -13,7 +13,7 @@ from hashlib import sha256
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, Mapping, Optional, Sequence
+from typing import Awaitable, Callable, Dict, Literal, Mapping, Optional, Sequence
 from uuid import UUID, uuid4
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
@@ -45,7 +45,7 @@ from noesis.domain.faculties.intuition import (
     IntuitionEvent,
     derive_intuition_assessment,
 )
-from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotPolicy
+from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotCaptureError, SnapshotPolicy, SnapshotTraversalError
 from noesis.domain.state import CognitiveEvent, CognitiveMetrics, CognitiveVerb, LineageTracker, NoesisState, PlanKind, PlanStep, OUTCOME_STATUS_VETOED
 from noesis.domain.verification import Assertion, FileContentReader, SnapshotPaths, VerificationSummary
 from noesis.runtime.plan_projection import project_plan_state
@@ -354,6 +354,24 @@ class EpisodeRunner:
     def _verification_policy(self) -> SnapshotPolicy:
         return SnapshotPolicy(ignore=DEFAULT_IGNORE, symlinks="skip")
 
+    def _capture_workspace(
+        self, context: EpisodeContextPort, phase: Literal["pre", "post"]
+    ) -> Snapshot | None:
+        writer = self._deps.snapshot_writer
+        if context.workspace is None or writer is None:
+            return None
+        try:
+            return writer.capture_and_store(
+                phase=phase, workspace=context.workspace, run_dir=context.run_dir
+            )
+        except SnapshotCaptureError as exc:
+            # Optional scans used to tolerate directory omissions. Do not turn
+            # a previously fatal file read error into permission to dispatch.
+            if phase == "pre" and not context.verify and not isinstance(exc, SnapshotTraversalError):
+                raise
+            writer.discard_stale_capture(phase=phase, run_dir=context.run_dir)
+            return None
+
     def _build_verification_summary(
         self,
         *,
@@ -361,14 +379,13 @@ class EpisodeRunner:
         verify: Sequence[Assertion] | None,
         pre: Snapshot | None,
         post: Snapshot | None,
-        workspace_available: bool,
     ) -> VerificationSummary:
         policy = self._verification_policy()
         snapshots = None
-        if workspace_available and pre is not None and post is not None:
+        if pre is not None and post is not None:
             snapshots = SnapshotPaths(pre="snapshots/pre.json", post="snapshots/post.json")
         file_reader = None
-        if workspace_available and request.context.workspace and self._deps.file_reader_factory:
+        if snapshots and request.context.workspace and self._deps.file_reader_factory:
             file_reader = self._deps.file_reader_factory(request.context.workspace)
         return evaluate_verification(
             verify=verify,
@@ -389,31 +406,24 @@ class EpisodeRunner:
         direction_event_id: Optional[UUID],
     ) -> EpisodeResult:
         context = request.context
-        workspace = request.context.workspace
-        verify = request.context.verify
-        verification_requested = bool(verify)
-        snapshot_writer = self._deps.snapshot_writer
-        workspace_available = workspace is not None and snapshot_writer is not None
-        pre_snapshot: Snapshot | None = None
+        verify = context.verify
+        pre_snapshot = self._capture_workspace(context, "pre")
         post_snapshot: Snapshot | None = None
         adapter_result: AdapterResult | None = None
-        if verification_requested and not workspace_available:
+        if verify and pre_snapshot is None:
             adapter_result = "skipped"
             actuation = ActuationResult(
                 status="error",
-                summary="Verification unavailable: workspace not provided",
+                summary=(
+                    "Verification unavailable: workspace not provided" if context.workspace is None
+                    else "Verification unavailable: workspace capture failed"
+                ),
                 metrics={},
                 reasons=["verification_unavailable"],
                 success=False,
             )
             act_event = None
         else:
-            if workspace is not None and snapshot_writer is not None:
-                pre_snapshot = snapshot_writer.capture_and_store(
-                    phase="pre",
-                    workspace=workspace,
-                    run_dir=context.run_dir,
-                )
             prior_actions = len(state.actions)
             try:
                 actuation, act_event = self._run_act(
@@ -436,12 +446,7 @@ class EpisodeRunner:
                 )
                 act_event = None
             finally:
-                if workspace is not None and snapshot_writer is not None:
-                    post_snapshot = snapshot_writer.capture_and_store(
-                        phase="post",
-                        workspace=workspace,
-                        run_dir=context.run_dir,
-                    )
+                post_snapshot = self._capture_workspace(context, "post")
         if act_event is None:
             state.set_outcome(
                 status=self._state_outcome_status(actuation.status),
@@ -459,7 +464,6 @@ class EpisodeRunner:
                 verify=verify,
                 pre=pre_snapshot,
                 post=post_snapshot,
-                workspace_available=workspace_available,
             )
             verification_outcome = compute_outcome(
                 adapter_result=adapter_result,
@@ -498,7 +502,6 @@ class EpisodeRunner:
             verify=verify,
             pre=pre_snapshot,
             post=post_snapshot,
-            workspace_available=workspace_available,
         )
         verification_outcome = compute_outcome(
             adapter_result=adapter_result,
@@ -531,31 +534,24 @@ class EpisodeRunner:
         direction_event_id: Optional[UUID],
     ) -> EpisodeResult:
         context = request.context
-        workspace = request.context.workspace
-        verify = request.context.verify
-        verification_requested = bool(verify)
-        snapshot_writer = self._deps.snapshot_writer
-        workspace_available = workspace is not None and snapshot_writer is not None
-        pre_snapshot: Snapshot | None = None
+        verify = context.verify
+        pre_snapshot = self._capture_workspace(context, "pre")
         post_snapshot: Snapshot | None = None
         adapter_result: AdapterResult | None = None
-        if verification_requested and not workspace_available:
+        if verify and pre_snapshot is None:
             adapter_result = "skipped"
             actuation = ActuationResult(
                 status="error",
-                summary="Verification unavailable: workspace not provided",
+                summary=(
+                    "Verification unavailable: workspace not provided" if context.workspace is None
+                    else "Verification unavailable: workspace capture failed"
+                ),
                 metrics={},
                 reasons=["verification_unavailable"],
                 success=False,
             )
             act_event = None
         else:
-            if workspace is not None and snapshot_writer is not None:
-                pre_snapshot = snapshot_writer.capture_and_store(
-                    phase="pre",
-                    workspace=workspace,
-                    run_dir=context.run_dir,
-                )
             prior_actions = len(state.actions)
             try:
                 actuation, act_event = await self._run_act_async(
@@ -578,12 +574,7 @@ class EpisodeRunner:
                 )
                 act_event = None
             finally:
-                if workspace is not None and snapshot_writer is not None:
-                    post_snapshot = snapshot_writer.capture_and_store(
-                        phase="post",
-                        workspace=workspace,
-                        run_dir=context.run_dir,
-                    )
+                post_snapshot = self._capture_workspace(context, "post")
         if act_event is None:
             state.set_outcome(
                 status=self._state_outcome_status(actuation.status),
@@ -601,7 +592,6 @@ class EpisodeRunner:
                 verify=verify,
                 pre=pre_snapshot,
                 post=post_snapshot,
-                workspace_available=workspace_available,
             )
             verification_outcome = compute_outcome(
                 adapter_result=adapter_result,
@@ -640,7 +630,6 @@ class EpisodeRunner:
             verify=verify,
             pre=pre_snapshot,
             post=post_snapshot,
-            workspace_available=workspace_available,
         )
         verification_outcome = compute_outcome(
             adapter_result=adapter_result,
