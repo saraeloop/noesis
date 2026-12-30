@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 import time
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import zipfile
 
 
@@ -71,6 +71,46 @@ def index(version: str) -> list[dict]:
     return data["urls"]
 
 
+def simple_missing(expected: dict[str, str]) -> set[str]:
+    """Check the resolver-facing index, independently of the version JSON API."""
+    request = Request(
+        "https://pypi.org/simple/noesis-core/",
+        headers={"Accept": "application/vnd.pypi.simple.v1+json", "Cache-Control": "no-cache"},
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            data = json.load(response)
+    except HTTPError as exc:
+        if exc.code == 404:
+            return set(expected)
+        raise
+    if data["name"] != "noesis-core" or not isinstance(data["files"], list):
+        raise ValueError("Wrong project or invalid Simple index response")
+    # Other versions share this endpoint. Validate only the exact candidate files.
+    return missing(expected, [
+        {
+            "filename": item["filename"],
+            "digests": item["hashes"],
+            "yanked": item.get("yanked", False) is not False,
+        }
+        for item in data["files"]
+        if item["filename"] in expected
+    ])
+
+
+def wait_for_simple_index(expected: dict[str, str]) -> None:
+    """Allow bounded propagation lag; never ignore conflicting index metadata."""
+    for attempt in range(18):
+        pending = simple_missing(expected)
+        if not pending:
+            print("Both verified distributions are visible in the PyPI Simple index")
+            return
+        if attempt < 17:
+            print(f"Waiting for PyPI Simple index ({attempt + 1}/18): {', '.join(sorted(pending))}", flush=True)
+            time.sleep(10)
+    raise RuntimeError("PyPI Simple index did not serve the complete verified release")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["inspect", "pending", "verify"])
@@ -97,6 +137,7 @@ def main() -> None:
                     if sha256(response.read()).hexdigest() != expected[item["filename"]]:
                         raise ValueError("Published bytes differ from the verified build")
             print("Both published distributions match")
+            wait_for_simple_index(expected)
             return
         time.sleep(10)
     raise RuntimeError("PyPI did not serve the complete release")
