@@ -17,6 +17,7 @@ from typing import Awaitable, Callable, Dict, Literal, Mapping, Optional, Sequen
 from uuid import UUID, uuid4
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
+from noesis._graph_errors import _GraphFailure
 from noesis.domain.planner.interfaces import (
     Actuator,
     ActuationResult,
@@ -269,6 +270,7 @@ class EpisodeDependencies:
     intuition_policy: Intuition | None = None
     intuition_enabled: bool = False
     action_candidate_builder: ActionCandidateBuilder | None = None
+    _graph_failure: _GraphFailure | None = None
 
 
 @dataclass(slots=True)
@@ -435,6 +437,11 @@ class EpisodeRunner:
                 )
                 adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
+                # Invocation errors normally become results. A subsequent
+                # recording error takes precedence even if we recover here.
+                failure = self._deps._graph_failure
+                if failure is not None and failure.invocation is not None:
+                    failure.recording = exc
                 self._retain_recorded_actions(context, state, prior_actions)
                 adapter_result = "error"
                 actuation = ActuationResult(
@@ -563,6 +570,11 @@ class EpisodeRunner:
                 )
                 adapter_result = _adapter_result(actuation, act_event)
             except Exception as exc:  # noqa: BLE001
+                # Invocation errors normally become results. A subsequent
+                # recording error takes precedence even if we recover here.
+                failure = self._deps._graph_failure
+                if failure is not None and failure.invocation is not None:
+                    failure.recording = exc
                 self._retain_recorded_actions(context, state, prior_actions)
                 adapter_result = "error"
                 actuation = ActuationResult(

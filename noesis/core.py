@@ -33,6 +33,7 @@ from typing import Any, Dict, Optional, Final, TYPE_CHECKING, Callable, Mapping,
 import threading
 import json
 from uuid import uuid4
+from ._graph_errors import _GraphFailure
 from .domain.state import LineageTracker
 from .state.episode import begin_episode
 from .episode import EpisodeIndex
@@ -444,6 +445,7 @@ def resume_run(
     workspace: str | Path | None = None,
     verify: VerifyInput = None,
     determinism: "_DeterminismConfig | None" = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     """Resume and continue execution on the same run from a checkpoint anchor."""
     app = context if context is not None else get_context()
@@ -452,6 +454,7 @@ def resume_run(
     service = create_run_lifecycle_service(context=app, workspace=workspace_path, run_id=episode_id)
     with service.admit(episode_id) as owned:
         return _continue_episode(
+            _graph_failure=_graph_failure,
             service=owned, episode_id=episode_id, checkpoint_id=checkpoint_id, using=using,
             caused_by=caused_by, app=app, workspace_path=workspace_path,
             verify_specs=verify_specs, determinism=determinism,
@@ -462,6 +465,7 @@ def _continue_episode(
     *, service: RunLifecycleService, episode_id: str, checkpoint_id: str,
     using: GraphSource | None, caused_by: str | None, app: RuntimeContext,
     workspace_path: Path | None, verify_specs: VerifyInput, determinism: "_DeterminismConfig | None",
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     if using is None:
         checkpoint = service.load_checkpoint_for_resume(episode_id, checkpoint_id=checkpoint_id)
@@ -524,6 +528,7 @@ def _continue_episode(
         event_offset=checkpoint.event_offset,
     )
     return _run_episode(
+        _graph_failure=_graph_failure,
         setup=setup,
         task=setup.episode_ctx.task,
         seed=setup.episode_ctx.seed,
@@ -726,6 +731,7 @@ async def solve_async(
     process: str | None = None,
     verify: VerifyInput = None,
     determinism: "_DeterminismConfig | None" = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     app = context if context is not None else get_context()
     return await run_using_async(
@@ -738,6 +744,7 @@ async def solve_async(
         workspace=workspace,
         verify=verify,
         determinism=determinism,
+        _graph_failure=_graph_failure,
         process_name=process,
     )
 
@@ -1201,6 +1208,7 @@ def _run_episode(
     using: Optional[GraphSource],
     resume_anchor: ResumeAnchor | None = None,
     actuation_bindings: EpisodeActuationBindings | None = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     stop_event, thread = _start_process_heartbeat(setup)
     try:
@@ -1230,7 +1238,9 @@ def _run_episode(
         else:
             from noesis.infrastructure.episode.adapter_actuator import AdapterActuator
 
-            actuator = AdapterActuator(graph=using, tool_label=setup.adapter_label)
+            actuator = AdapterActuator(
+                graph=using, tool_label=setup.adapter_label, _graph_failure=_graph_failure,
+            )
 
         snapshot_writer = SnapshotArtifactWriter(
             gateway=FileSystemSnapshotGateway(),
@@ -1242,6 +1252,7 @@ def _run_episode(
             return FileSystemFileReader(root=root)
 
         deps = EpisodeDependencies(
+            _graph_failure=_graph_failure,
             planner=MinimalPlanner(),
             actuator=actuator,
             event_bus=event_bus,
@@ -1360,6 +1371,7 @@ def _run_impl(
     verify: VerifyInput,
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     tags = deepcopy(tags)
     minimal_mode = using is None
@@ -1384,7 +1396,9 @@ def _run_impl(
         process_name=process_name,
         sync_using=using,
     ) as setup:
-        return _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=setup.sync_graph)
+        return _run_episode(
+            setup=setup, task=task, seed=seed, tags=tags, _graph_failure=_graph_failure, using=setup.sync_graph,
+        )
 
 
 async def _run_episode_async(
@@ -1394,6 +1408,7 @@ async def _run_episode_async(
     seed: int,
     tags: Optional[Dict[str, Any]],
     using: Optional[GraphSource],
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     stop_event, thread = _start_process_heartbeat(setup)
     try:
@@ -1419,7 +1434,9 @@ async def _run_episode_async(
             from noesis.infrastructure.episode.adapter_actuator import AsyncAdapterActuator
 
             graph = _load_graph(using)
-            actuator = AsyncAdapterActuator(graph=graph, tool_label=setup.adapter_label)
+            actuator = AsyncAdapterActuator(
+                graph=graph, tool_label=setup.adapter_label, _graph_failure=_graph_failure,
+            )
 
         snapshot_writer = SnapshotArtifactWriter(
             gateway=FileSystemSnapshotGateway(),
@@ -1431,6 +1448,7 @@ async def _run_episode_async(
             return FileSystemFileReader(root=root)
 
         deps = EpisodeDependencies(
+            _graph_failure=_graph_failure,
             planner=MinimalPlanner(),
             actuator=actuator,
             event_bus=event_bus,
@@ -1562,6 +1580,7 @@ def run_using(
     verify: VerifyInput = None,
     determinism: "_DeterminismConfig | None" = None,
     process_name: str | None = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     app = context if context is not None else get_context()
     workspace_path = Path(workspace) if workspace is not None else None
@@ -1576,6 +1595,7 @@ def run_using(
         workspace=workspace_path,
         verify=verify_specs,
         determinism=determinism,
+        _graph_failure=_graph_failure,
         process_name=process_name,
     )
 
@@ -1592,6 +1612,7 @@ async def run_using_async(
     verify: VerifyInput = None,
     determinism: "_DeterminismConfig | None" = None,
     process_name: str | None = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     app = context if context is not None else get_context()
     workspace_path = Path(workspace) if workspace is not None else None
@@ -1606,6 +1627,7 @@ async def run_using_async(
         workspace=workspace_path,
         verify=verify_specs,
         determinism=determinism,
+        _graph_failure=_graph_failure,
         process_name=process_name,
     )
 
@@ -1622,6 +1644,7 @@ async def _run_impl_async(
     verify: VerifyInput,
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
+    _graph_failure: _GraphFailure | None = None,
 ) -> str:
     tags = deepcopy(tags)
     minimal_mode = using is None
@@ -1645,7 +1668,9 @@ async def _run_impl_async(
         determinism=determinism,
         process_name=process_name,
     ) as setup:
-        return await _run_episode_async(setup=setup, task=task, seed=seed, tags=tags, using=using)
+        return await _run_episode_async(
+            setup=setup, task=task, seed=seed, tags=tags, _graph_failure=_graph_failure, using=using,
+        )
 
 
 def run_graph(
