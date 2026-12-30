@@ -38,6 +38,13 @@ class ActionCandidateBuilder(Protocol):
 
 
 @dataclass(slots=True)
+class GateVeto(ActuationResult):
+    """Invocation-local evidence for the runner's pause transition."""
+
+    governance_event_id: UUID
+
+
+@dataclass(slots=True)
 class GovernedActuator(Actuator):
     """Decorator that enforces governance before executing side effects."""
 
@@ -78,14 +85,15 @@ class GovernedActuator(Actuator):
             caused_by=caused_by,
         )
         if gate.terminal_outcome == "vetoed":
-            return _as_legacy_result(
-                GovernedResult(
-                    status=ActuationStatus.BLOCKED,
-                    summary=gate.governance_result.message
-                    if gate.governance_result
-                    else "Action vetoed by governance",
-                    reasons=[gate.reason] if gate.reason else [],
-                )
+            if gate.governance_event_id is None or gate.governance_result is None:
+                raise ValueError("governance veto requires a recorded decision")
+            return GateVeto(
+                status="vetoed",
+                summary=gate.governance_result.message,
+                reasons=[gate.reason] if gate.reason else [],
+                metrics={},
+                success=False,
+                governance_event_id=gate.governance_event_id,
             )
         if gate.terminal_outcome == "error":
             return _as_legacy_result(

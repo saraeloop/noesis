@@ -548,8 +548,15 @@ Optional policy tags used by governance and downstream audit tooling.
 For allow decisions, audit decisions, and audit-mode vetoes, governance is caused
 by the `action_candidate` event and `act.payload.action_candidate_id` links
 execution back to the candidate. For an enforced veto, the trace emits
-`direction(status="blocked") → action_candidate → governance(decision="veto")`;
-no `act` event is emitted for that candidate.
+`action_candidate → governance(decision="veto") → direction(status="blocked")`;
+no `act` event is emitted for that candidate. The decision cites the candidate
+event ID. Both the blocked Direction and any resulting `run.interrupt` cite
+that decision's event ID. The checkpoint cites the interrupt. Planning
+Direction still precedes the candidate.
+
+Older traces, including 1.2.1, can place the blocked Direction first and
+cite it as the parent of both the candidate and decision. Keep their original
+order and references when reading them.
 </Info>
 
 ### governance

@@ -151,13 +151,14 @@ def test_veto_episode_metrics_and_causality(tmp_path) -> None:
         ev for ev in _phase(events, "direction") if (ev.get("payload") or {}).get("status") == "blocked"
     ]
     assert blocked_directions, "expected a blocked direction after governance veto"
-    blocked_id = blocked_directions[-1]["id"]
-    assert blocked_directions[-1]["caused_by"] in {plan_id, *[ev.get("id") for ev in _phase(events, "direction")]}
+    candidate, = _phase(events, "action_candidate")
+    assert candidate["caused_by"] == plan_id
 
     governance_events = _phase(events, "governance")
     assert governance_events and governance_events[-1]["payload"]["decision"] == "veto"
     governance_id = governance_events[-1]["id"]
-    assert governance_events[-1]["caused_by"] == blocked_id
+    assert governance_events[-1]["caused_by"] == candidate["id"]
+    assert blocked_directions[-1]["caused_by"] == governance_id
 
     act_events = _phase(events, "act")
     assert act_events == []

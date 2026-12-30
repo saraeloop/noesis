@@ -41,6 +41,7 @@ from .episode import EpisodeIndex
 # Domain / use-case layer imports
 from .domain.planner.minimal import MinimalActuator, MinimalPlanner
 from .domain.planner.meta import MetaPlanner
+from .domain.faculties.hooks import validate_event_hooks
 from .domain.faculties.governance import GovernanceFailurePolicy, GovernanceMode, PreActGovernor
 from .infrastructure.episode_admission import EpisodeStorage, admit_episode
 from .infrastructure.state_repository import EpisodeContext, RuntimeStateRepository
@@ -261,6 +262,7 @@ def _persist_pause(
     if pending is not None:
         if lifecycle is None:
             raise RuntimeError("missing lifecycle service for reserved checkpoint")
+        validate_event_hooks(read_events(setup.ctx.run_dir))
         lifecycle.checkpoint(
             setup.ctx.episode_id, caused_by=pending.interrupt_id, reserved_id=pending.checkpoint_id,
         )

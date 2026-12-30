@@ -89,7 +89,8 @@ def test_episode_runner_records_governance_veto(tmp_path) -> None:
     assert any(evt["payload"].get("status") == "blocked" for evt in direction)
     phases = [evt.get("phase") for evt in recorded]
     assert "direction" in phases and "governance" in phases
-    assert phases.index("direction") < phases.index("governance")
+    assert phases.index("action_candidate") < phases.index("governance") < phases.index("direction")
+    assert direction[-1]["caused_by"] == decisions[-1]["id"]
     act_events = [evt for evt in recorded if evt.get("phase") == "act"]
     assert act_events == []
 

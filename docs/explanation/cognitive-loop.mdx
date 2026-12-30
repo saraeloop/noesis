@@ -485,7 +485,7 @@ An enforced governance veto blocks execution and emits a blocked-direction trace
 instead of `act`:
 
 ```
-... → direction(status="blocked") → action_candidate → governance(decision="veto") → terminate
+... → action_candidate → governance(decision="veto") → direction(status="blocked") → terminate
 ```
 
 If `governance_pause_on_veto=true`, `run.interrupt → run.checkpoint` replaces

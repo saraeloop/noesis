@@ -192,8 +192,15 @@ def test_veto_stops_mapper_even_with_approved_fact_and_empty_constraints(asynchr
     events = run(
         agent, task="Inspect danger", policy=Context(True), asynchronous=asynchronous
     )
-    assert any(e["phase"] == "direction" and e["payload"]["applied"] for e in events)
-    assert one(events, "governance")["payload"]["decision"] == "veto"
+    planning, blocked = [e for e in events if e["phase"] == "direction"]
+    candidate = one(events, "action_candidate")
+    decision = one(events, "governance")
+    assert planning["payload"]["applied"] is True
+    assert candidate["caused_by"] == planning["id"]
+    assert decision["payload"]["decision"] == "veto"
+    assert decision["caused_by"] == candidate["id"]
+    assert blocked["payload"]["status"] == "blocked"
+    assert blocked["caused_by"] == decision["id"]
     assert agent.calls == []
     assert not any(e["phase"] == "act" for e in events)
 
