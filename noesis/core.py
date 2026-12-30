@@ -1379,6 +1379,7 @@ def _run_impl(
     determinism: "_DeterminismConfig | None",
     process_name: str | None = None,
     capture_identity: bool = False,
+    _graph_failure: _GraphFailure | None = None,
 ) -> _EpCtx:
     tags = deepcopy(tags)
     minimal_mode = using is None
@@ -1404,7 +1405,9 @@ def _run_impl(
         sync_using=using,
         capture_identity=capture_identity,
     ) as setup:
-        _run_episode(setup=setup, task=task, seed=seed, tags=tags, using=setup.sync_graph)
+        _run_episode(
+            setup=setup, task=task, seed=seed, tags=tags, _graph_failure=_graph_failure, using=setup.sync_graph,
+        )
         return setup.ctx
 
 
