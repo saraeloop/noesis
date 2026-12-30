@@ -258,10 +258,10 @@ jobs:
           python scripts/check_release.py verify "$VERSION"
           python -m pip install uv==0.9.8
           python -m venv "$RUNNER_TEMP/pip"
-          "$RUNNER_TEMP/pip/bin/pip" install --no-cache-dir --index-url https://pypi.org/simple "noesis-core==$VERSION"
+          python -m scripts.install_release pip "$RUNNER_TEMP/pip" "$VERSION"
           "$RUNNER_TEMP/pip/bin/pip" check
           uv venv "$RUNNER_TEMP/uv"
-          uv pip install --no-cache --index-url https://pypi.org/simple --python "$RUNNER_TEMP/uv/bin/python" "noesis-core==$VERSION"
+          python -m scripts.install_release uv "$RUNNER_TEMP/uv" "$VERSION"
           uv pip check --python "$RUNNER_TEMP/uv/bin/python"
           for tool in pip uv; do
             bash scripts/release_smoke.sh "$RUNNER_TEMP/$tool" "$VERSION"
