@@ -135,7 +135,11 @@ episode_id = ns.solve(
 ```
 
 <ParamField body="using" type="GraphSource" required>
-Adapter name/import path or callable to execute the task.
+A ready adapter, callable, or trusted source name or path. For task work,
+prefer a function with a required positional argument or an instance with
+`invoke(payload)`. A callable with no required parameters can run during
+setup, including optional and variadic task functions. This also applies to
+`ns.solve_async`. See [task and factory resolution](/guides/integrate-adapters#resolution-rules).
 </ParamField>
 
 <ParamField body="process" type="str | None" default="None">
@@ -165,7 +169,7 @@ Simple mental model:
 - `interrupt` records an interruption. It cannot stop a worker or a running child.
 - `checkpoint` records a pause and anchors the state needed for continuation.
 - `resume` emits lifecycle evidence only (`run.resume`).
-- `resume_run` emits `run.resume` on entry to continuation. A prepared tool that lacks valid authority at entry stays paused without a resume event.
+- When continuing a graph, `resume_run` can repeat setup before it emits `run.resume`. A prepared tool that lacks valid authority at entry stays paused without a resume event.
 
 ```python
 event_id = ns.interrupt(
@@ -227,7 +231,15 @@ def continue_reviewed_run(episode_id, checkpoint_id, *, using=None):
     return ns.resume_run(episode_id, checkpoint_id=checkpoint_id, using=using)
 ```
 
-Pass the original adapter for a non-minimal checkpoint. Choose `ns.resume`
+For a graph checkpoint, supply the original `using` source. A valid
+continuation can repeat factory construction before `run.resume` and the
+next policy decision. Use repeatable setup with no task effects. A veto
+cannot undo earlier work. Reconcile uncertain effects before proceeding.
+Changing to a differently named wrapper can fail the adapter label check,
+and matching labels alone cannot establish identical Python behavior.
+Prepared subprocess approvals use their own continuation checks.
+
+Choose `ns.resume`
 only for an evidence-only transition. Calling it before `ns.resume_run`
 can produce two resume events for one continuation. Continuation uses the same
 episode ID and resumes after planning by default.

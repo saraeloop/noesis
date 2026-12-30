@@ -15,7 +15,11 @@ An adapter is any execution target that Noēsis can invoke.
 
 ### The `ns.solve()` integration contract
 
-`ns.solve()` invokes the resolved `using=` target in the **act** phase by calling `invoke()`, then `run()`, then `__call__()` (in that order). EpisodeRunner owns cognition, governance, and event emission.
+Noēsis resolves `using=` during setup. If governance permits Act, the runner
+selects the first available entry point in this order — `invoke(payload)`,
+`run(payload)`, then the callable itself. It passes one positional payload.
+See [resolution rules](#resolution-rules) before passing a function with
+defaults or variable arguments.
 
 Use `await ns.solve_async(...)` for a fresh run with an async adapter.
 Both `ns.solve` and `ns.resume_run` are synchronous. For adapter continuation,
@@ -216,39 +220,83 @@ After approval and `ns.resume_run(...)` completes terminally, the latest
 `run.state_projection` should include terminal links (`summary`, `manifest`) and
 state finalization artifacts will be present.
 
-When you call `ns.solve()` with `using=`, Noēsis:
+## Resolution rules
 
-1. Resolves the target via the graph loader (callable, object, or string source)
-2. Captures the task in the **observe** phase
-3. Runs the target in the **act** phase
-4. Records the result in the **reflect** phase
-5. Emits all events to the timeline
+<Warning>
+An enforced veto or governance pause blocks dispatch of the resolved target
+for the current attempt. Setup can already have run. Check the destination
+independently if a callback might have performed work during setup, even
+when the trace contains no Act.
+</Warning>
+
+For a direct function or a dotted attribute like `myapp:process`, the loader
+can call it with **no arguments before governance** if its inspected signature
+has no required parameters. This includes `def process(task="default")`,
+variadic functions and fully bound partials. The loader treats the return
+value as the execution target. The same rule can apply to bound methods and
+callable instances. A valid `resume_run` can repeat setup before `run.resume`
+and the next governance decision.
+
+### Supply a task
+
+Use a function with one required positional parameter or a ready object
+with `invoke(payload)`. For example, keep a default for other callers and
+pass Noēsis a separate function with a required argument.
 
 ```python
 import noesis as ns
 
-# Your adapter is just a function
-def my_adapter(task: str) -> str:
-    return f"Processed: {task}"
+def process(task: str = "default") -> str:
+    return task.upper()
 
-# Noēsis wraps it with cognition
-episode_id = ns.solve("Do something", using=my_adapter)
+def process_task(task: str) -> str:
+    return process(task)
+
+episode_id = ns.solve("inspect", using=process_task)
 ```
 
-## Resolution rules
+Keep the forwarding signature visible. Applying `functools.wraps(process)`
+can expose the original optional signature to inspection. A keyword-only
+task needs a positional entry point that calls it with the right keyword.
+A callable object with `run` alone can still be mistaken for a factory if
+its `__call__` takes no required arguments. For instances passed directly
+or selected through a dotted attribute, the loader skips factory inference
+if the instance exposes `invoke` or `execute`. The Act entry point still
+needs `invoke`, `run` or a callable instance.
 
-`using=` accepts several shapes, resolved by the loader:
+For a fresh async task, use `await ns.solve_async(...)` with a required
+positional async function or an async `invoke` method. Calling an optional
+async function during setup can create an unawaited coroutine. Its body
+does not run merely because the coroutine was created.
 
-- **Callable**: used directly (or invoked if it is a zero-arg factory).
-- **Object**: used directly if it exposes `invoke()` or is callable.
-- **String**: can be a dotted factory (`pkg.mod:make`), a filesystem path, or a short name resolved via `flows.<name>` or `noesis_user.<name>`.
+### Supply a factory
 
-Noēsis invokes adapters via `invoke()`, `run()`, or `__call__()` (in that order).
-Objects that only define `execute()` are not compatible with `ns.solve()` unless wrapped.
+Keep construction trusted, repeatable and free of task work. Pass the factory
+itself so Noēsis constructs the executor during resolution.
 
-If you need to map the input task string to a structured payload, you can:
-- wrap the target and do the mapping inside your wrapper, or
-- if supported by the invocation path you're using, define a `__noesis_input_mapper__` callable that transforms the task before invocation.
+```python
+import noesis as ns
+
+class Formatter:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    def invoke(self, task: str) -> str:
+        return f"{self.prefix} {task}"
+
+def build_formatter(prefix: str = "Review") -> Formatter:
+    return Formatter(prefix)
+
+episode_id = ns.solve("inspect", using=build_formatter)
+```
+
+A synchronous factory can also return the original callable. For the first
+example, `def build_processor(): return process` with
+`using=build_processor` returns the target without a second round of factory
+inference. Passing `using=build_processor()` would instead give the loader
+the optional function directly. Keep input and Direction mappers on the
+resolved target. A new forwarding function does not automatically carry
+them over.
 
 ## Pass Direction to a graph
 
@@ -373,7 +421,12 @@ Run `uv run python langgraph_demo.py`. Expect the episode ID followed by `succes
 
 Use `uv run noesis artifacts verify <episode_id> --strict` to check the sealed files against their manifest. External effects require separate verification.
 
-If your graph returns awaitables, wrap it with `noesis.adapters.langgraph.LangGraphAdapter`. It resolves awaitables with `asyncio.run()` when no event loop is running (and raises if a loop is already running). It also supports an optional input mapper and may fall back to `__noesis_input_mapper__` if the wrapped graph provides one.
+`LangGraphAdapter` can run a returned coroutine with `asyncio.run()`
+outside an event loop. It raises if an awaitable is returned inside a
+running loop, including during `solve_async`. For that case give
+`solve_async` an async entry point directly. The wrapper supports
+`input_mapper` and can discover `__noesis_input_mapper__`. It does not
+automatically forward the inner graph's Direction mapper.
 
 ## CrewAI integration
 
@@ -542,11 +595,17 @@ if summary["metrics"]["success"] == 0:
 
 ## Using string sources
 
-You can also pass a string `using=` value that the loader resolves:
+Use trusted sources. Imports can run code before governance.
 
-- `pkg.mod:factory` to import and call a zero-arg factory
-- `./path/to/module.py` to load a local module
-- `name` to load `flows.name` or `noesis_user.name`
+- `pkg.mod:make` resolves the named attribute using the direct callable
+  rules. A name like `pkg.mod:graph` does not force executor treatment.
+- A file or package path loads the module. For a short name, the loader
+  tries `flows.<name>` and then `noesis_user.<name>`. An exception in the
+  first lookup or factory can lead to the second lookup.
+- For paths and short names, conventional factory names such as `make`
+  and `build` take precedence over `graph`, `flow` and `app`. Even an
+  imported helper can occupy a factory name. An object export selected
+  through this fallback is returned directly.
 
 ## Adapter best practices
 
