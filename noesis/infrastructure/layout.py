@@ -32,11 +32,18 @@ class FileSystemLayoutResolver(LayoutPort):
 _STOCK_RESOLVE = FileSystemLayoutResolver.resolve
 
 
+def _stock_layout(provider: LayoutPort) -> bool:
+    return type(provider) is FileSystemLayoutResolver and getattr_static(provider, "resolve") is _STOCK_RESOLVE
+
+
 def _resolve_episode_layout(provider: LayoutPort, *, runs_dir: Path) -> NoesisPaths:
     """Only the unchanged stock provider can omit full-layout discovery."""
-    if type(provider) is FileSystemLayoutResolver and getattr_static(provider, "resolve") is _STOCK_RESOLVE:
+    if _stock_layout(provider):
         return provider._resolve_episodes(runs_dir)
-    layout = provider.resolve(workspace=None, runs_dir=runs_dir)
+    return _bind_episode_roots(provider.resolve(workspace=None, runs_dir=runs_dir))
+
+
+def _bind_episode_roots(layout: NoesisPaths) -> NoesisPaths:
     # Honor custom membership, including redirects and relative roots. Bind
     # locations now so lazy iteration cannot follow a changed cwd or alias.
     canonical, *legacy = (_physical_directory(p.absolute()) for p in layout.episode_roots())

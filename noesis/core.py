@@ -40,7 +40,7 @@ from .episode import EpisodeIndex
 from .domain.planner.minimal import MinimalActuator, MinimalPlanner
 from .domain.planner.meta import MetaPlanner
 from .domain.faculties.governance import GovernanceFailurePolicy, GovernanceMode, PreActGovernor
-from .infrastructure.episode_admission import admit_episode, validate_episode_layout
+from .infrastructure.episode_admission import EpisodeStorage, admit_episode
 from .infrastructure.state_repository import EpisodeContext, RuntimeStateRepository
 from .domain.process import ProcessKind, derive_process_identity
 from .infrastructure.snapshot import FileSystemSnapshotGateway, FileSystemSnapshotMetadataStore, UtcSnapshotClock
@@ -396,9 +396,9 @@ def interrupt(
     workspace: str | Path | None = None,
 ) -> str:
     """Emit a run interruption lifecycle event for an unsealed run."""
-    app = context or get_context()
-    workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
-    service = create_run_lifecycle_service(context=app, workspace=workspace_path)
+    app = context if context is not None else get_context()
+    workspace_path = Path(workspace) if workspace is not None else None
+    service = create_run_lifecycle_service(context=app, workspace=workspace_path, run_id=episode_id)
     with service.admit(episode_id) as owned:
         return owned.interrupt(episode_id, reason=reason, caused_by=caused_by)
 
@@ -411,9 +411,9 @@ def checkpoint(
     workspace: str | Path | None = None,
 ) -> Dict[str, object]:
     """Create a deterministic checkpoint pointer for an unsealed run."""
-    app = context or get_context()
-    workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
-    service = create_run_lifecycle_service(context=app, workspace=workspace_path)
+    app = context if context is not None else get_context()
+    workspace_path = Path(workspace) if workspace is not None else None
+    service = create_run_lifecycle_service(context=app, workspace=workspace_path, run_id=episode_id)
     with service.admit(episode_id) as owned:
         return owned.checkpoint(episode_id, caused_by=caused_by).to_dict()
 
@@ -427,9 +427,9 @@ def resume(
     workspace: str | Path | None = None,
 ) -> str:
     """Emit a run resume lifecycle event for an unsealed run checkpoint."""
-    app = context or get_context()
-    workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
-    service = create_run_lifecycle_service(context=app, workspace=workspace_path)
+    app = context if context is not None else get_context()
+    workspace_path = Path(workspace) if workspace is not None else None
+    service = create_run_lifecycle_service(context=app, workspace=workspace_path, run_id=episode_id)
     with service.admit(episode_id) as owned:
         return owned.resume(episode_id, checkpoint_id=checkpoint_id, caused_by=caused_by)
 
@@ -446,10 +446,10 @@ def resume_run(
     determinism: "_DeterminismConfig | None" = None,
 ) -> str:
     """Resume and continue execution on the same run from a checkpoint anchor."""
-    app = context or get_context()
-    workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
+    app = context if context is not None else get_context()
+    workspace_path = Path(workspace) if workspace is not None else None
     verify_specs = normalize_verify(verify)
-    service = create_run_lifecycle_service(context=app, workspace=workspace_path)
+    service = create_run_lifecycle_service(context=app, workspace=workspace_path, run_id=episode_id)
     with service.admit(episode_id) as owned:
         return _continue_episode(
             service=owned, episode_id=episode_id, checkpoint_id=checkpoint_id, using=using,
@@ -628,7 +628,7 @@ def governed_act(
     This keeps governed_act as a public API while delegating orchestration,
     governance, finalization, and sealing to the same runtime path used by run/solve.
     """
-    app = context or get_context()
+    app = context if context is not None else get_context()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
     tags_dict = deepcopy(tags or {})
     payload_dict = dict(payload)
@@ -699,7 +699,7 @@ def solve(
     verify: VerifyInput = None,
     determinism: "_DeterminismConfig | None" = None,
 ) -> str:
-    app = context or get_context()
+    app = context if context is not None else get_context()
     return run_using(
         using=using,
         task=task,
@@ -727,7 +727,7 @@ async def solve_async(
     verify: VerifyInput = None,
     determinism: "_DeterminismConfig | None" = None,
 ) -> str:
-    app = context or get_context()
+    app = context if context is not None else get_context()
     return await run_using_async(
         using=using,
         task=task,
@@ -1010,12 +1010,11 @@ def _bootstrap_episode(
     cfg = config_port.get()
     port_versions = context.list_ports()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
-    layout_port = context.require("layout", "layout/1.0")
-    layout = layout_port.resolve(workspace=workspace_path, runs_dir=cfg.runs_dir)
-    validate_episode_layout(layout)
-    layout_port.ensure(layout)
+    storage = EpisodeStorage.bind(context.require("layout", "layout/1.0"), cfg.runs_dir, workspace_path)
+    members = storage.members()
     ids = _mint_episode_ids(seed, determinism)
-    with admit_episode(layout, ids.episode_id, fresh=True) as directory:
+    with admit_episode(members, ids.episode_id, fresh=True, storage=storage) as directory:
+        layout = storage.execution_layout(members)
         # Keep factories inside admission, but reject async graphs before allocating a run.
         graph = _load_sync_graph(sync_using) if sync_using is not None else None
         run_dir = begin_episode(str(directory.parent), ids.episode_id, retries=0)
@@ -1099,15 +1098,14 @@ def _bootstrap_resumed_episode(
     determinism: "_DeterminismConfig | None",
 ) -> _EpisodeRuntime:
     """Rehydrate runtime setup for continuation on an existing run."""
-    config_port = context.require("config", getattr(context.config_port, "__api_version__", "config/1.0-rc1"))
-    cfg = config_port.get()
+    # Reuse the admitted configuration and provider even if a callback changes context.
+    if lifecycle.storage is None or lifecycle.config is None:
+        raise RuntimeError("continuation requires admitted storage")
+    cfg = lifecycle.config
     port_versions = context.list_ports()
     workspace_path = workspace.expanduser().resolve() if workspace is not None else None
-    layout_port = context.require("layout", "layout/1.0")
-    # A config change during checkpoint validation cannot redirect completion.
-    layout = lifecycle.layout
-    validate_episode_layout(layout)
-    layout_port.ensure(layout)
+    layout = lifecycle.storage.execution_layout(lifecycle.layout)
+    lifecycle.storage.provider.ensure(layout)
 
     run_dir = lifecycle.resolve_run_dir(episode_id)
 
@@ -1535,7 +1533,7 @@ def run(
     determinism: "_DeterminismConfig | None" = None,
     process_name: str | None = None,
 ) -> str:
-    app = context or get_context()
+    app = context if context is not None else get_context()
     workspace_path = Path(workspace) if workspace is not None else None
     verify_specs = normalize_verify(verify)
     return _run_impl(
@@ -1565,7 +1563,7 @@ def run_using(
     determinism: "_DeterminismConfig | None" = None,
     process_name: str | None = None,
 ) -> str:
-    app = context or get_context()
+    app = context if context is not None else get_context()
     workspace_path = Path(workspace) if workspace is not None else None
     verify_specs = normalize_verify(verify)
     return _run_impl(
@@ -1595,7 +1593,7 @@ async def run_using_async(
     determinism: "_DeterminismConfig | None" = None,
     process_name: str | None = None,
 ) -> str:
-    app = context or get_context()
+    app = context if context is not None else get_context()
     workspace_path = Path(workspace) if workspace is not None else None
     verify_specs = normalize_verify(verify)
     return await _run_impl_async(

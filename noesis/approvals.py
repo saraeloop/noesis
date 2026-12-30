@@ -101,7 +101,7 @@ def _service(episode_id: str) -> RunLifecycleService:
     from . import session_provider
 
     _validate_episode_id(episode_id)
-    return create_run_lifecycle_service(context=session_provider().current().context, workspace=None)
+    return create_run_lifecycle_service(context=session_provider().current().context, workspace=None, run_id=episode_id)
 
 
 def _pending(
