@@ -7,6 +7,7 @@ from functools import partial, partialmethod
 from typing import Any, Callable, Optional, Sequence
 import inspect
 
+from noesis._graph_errors import _GraphFailure
 from noesis.domain.planner.interfaces import ActuationResult, Actuator, DirectionHandoff, EpisodeRequest, EventBus
 from noesis.domain.state import NoesisState
 
@@ -89,14 +90,38 @@ def validate_sync_graph(graph: Any) -> None:
         )
 
 
-def _invoke_graph(graph: Any, payload: Any) -> Any:
+def _graph_entry(graph: Any) -> Callable[[Any], Any]:
     if hasattr(graph, "invoke"):
-        return graph.invoke(payload)
+        return graph.invoke
     if hasattr(graph, "run"):
-        return graph.run(payload)
+        return graph.run
     if callable(graph):
-        return graph(payload)
+        return graph
     raise TypeError("object is neither runnable nor callable")
+
+
+def _invoke_graph(graph: Any, payload: Any, failure: _GraphFailure | None) -> Any:
+    entry = _graph_entry(graph)
+    capture = failure if callable(entry) else None
+    try:
+        return entry(payload)
+    except Exception as exc:
+        # A non-callable attribute is a resolution error, not an invocation.
+        if capture is not None:
+            capture.invocation = exc
+        raise
+
+
+async def _invoke_graph_async(graph: Any, payload: Any, failure: _GraphFailure | None) -> Any:
+    result = _invoke_graph(graph, payload, failure)
+    if not inspect.isawaitable(result):
+        return result
+    try:
+        return await result
+    except Exception as exc:
+        if failure is not None:
+            failure.invocation = exc
+        raise
 
 
 @dataclass(slots=True)
@@ -106,6 +131,7 @@ class AdapterActuator(Actuator):
     graph: Any
     tool_label: str
     input_mapper: Optional[Callable[[str], Any]] = None
+    _graph_failure: _GraphFailure | None = None
 
     def __post_init__(self) -> None:
         if self.input_mapper is None:
@@ -128,7 +154,7 @@ class AdapterActuator(Actuator):
         success = True
         status = "ok"
         try:
-            result = _invoke_graph(self.graph, payload)
+            result = _invoke_graph(self.graph, payload, self._graph_failure)
             _reject_awaitable(result)
             summary = str(result)[:EXCERPT_OUT_LEN]
             reasons.append("adapter_ok")
@@ -157,20 +183,6 @@ class AdapterActuator(Actuator):
         )
 
 
-async def _invoke_graph_async(graph: Any, payload: Any) -> Any:
-    if hasattr(graph, "invoke"):
-        result = graph.invoke(payload)
-    elif hasattr(graph, "run"):
-        result = graph.run(payload)
-    elif callable(graph):
-        result = graph(payload)
-    else:
-        raise TypeError("object is neither runnable nor callable")
-    if inspect.isawaitable(result):
-        return await result
-    return result
-
-
 @dataclass(slots=True)
 class AsyncAdapterActuator(Actuator):
     """Executes an external graph/callable with async-aware invocation."""
@@ -178,6 +190,7 @@ class AsyncAdapterActuator(Actuator):
     graph: Any
     tool_label: str
     input_mapper: Optional[Callable[[str], Any]] = None
+    _graph_failure: _GraphFailure | None = None
 
     def __post_init__(self) -> None:
         if self.input_mapper is None:
@@ -200,7 +213,7 @@ class AsyncAdapterActuator(Actuator):
         success = True
         status = "ok"
         try:
-            result = await _invoke_graph_async(self.graph, payload)
+            result = await _invoke_graph_async(self.graph, payload, self._graph_failure)
             summary = str(result)[:EXCERPT_OUT_LEN]
             reasons.append("adapter_ok")
         except Exception as exc:  # noqa: BLE001

@@ -131,6 +131,7 @@ episode_id = ns.solve(
     workspace: str | Path | None = None,
     process: str | None = None,
     verify: VerifySpec | Sequence[VerifySpec] | None = None,
+    raise_on_error: bool = False,
 ) -> str
 ```
 
@@ -159,6 +160,42 @@ def to_upper(task: str) -> dict:
 episode_id = ns.solve("process this", using=to_upper)
 episode_id = ns.solve("process this", using="my.module:adapter_fn", process="etl")
 ```
+
+### Graph exception propagation
+
+`ns.solve`, `await ns.solve_async(...)`, `ns.resume_run` and their
+`NoesisSession` counterparts accept the keyword-only boolean
+`raise_on_error=False`. Omit it to keep receiving an episode ID after a
+normally finalized graph failure. Validation, setup and storage errors can
+already raise with either setting.
+
+Set `raise_on_error=True` to catch the original Python exception from
+calling the selected graph entry (`invoke`, then `run`, then the callable)
+or awaiting its result in `solve_async`. Argument binding errors count.
+The option applies only to this call. Supply it again on a synchronous
+`resume_run` if needed. It has no effect on a prepared tool continuation.
+
+- Noēsis records the failed action, finalizes and seals the episode, and
+  releases episode and session ownership before propagating the graph error.
+  A required evidence or lifecycle failure takes precedence. Its exception
+  chain retains the graph error when possible. Check external effects and
+  completion independently before considering a retry.
+- **A fresh call that raises does not guarantee delivery of an episode ID.**
+  The exception carries no added ID. If you need the ID on graph failure,
+  leave propagation disabled and inspect the returned episode. Never infer
+  ownership from the most recent run. For a continuation, retain the
+  episode ID you supplied.
+- Normal returns still give an ID, including an enforced veto, a pause or
+  an unmet verification goal. A pause can remain unsealed. Entry selection,
+  input mapping, result rendering and a sync graph returning an awaitable
+  keep their existing handling. The option adds no new exception fields
+  to the summary.
+- Cancellation and other control flow outside `Exception` keep their native
+  behavior. Python's coroutine rules still apply, including translation of
+  an escaping `StopIteration`.
+
+See [adapter error handling](/guides/integrate-adapters#error-handling) for
+an example.
 
 ### Run lifecycle APIs
 
@@ -207,6 +244,7 @@ episode_id = ns.resume_run(
     context: Any | None = None,
     workspace: str | Path | None = None,
     verify: VerifySpec | Sequence[VerifySpec] | None = None,
+    raise_on_error: bool = False,
 ) -> str
 ```
 

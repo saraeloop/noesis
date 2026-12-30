@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from warnings import warn
 
+from ._graph_errors import _GraphFailure
 from .trace.schema import SUMMARY_SCHEMA_VERSION
 from .intuition import Intuition
 from .loader import GraphSource
@@ -114,25 +115,29 @@ def solve(
     workspace: str | Path | None = None,
     process: str | None = None,
     verify: VerifyInput = None,
+    raise_on_error: bool = False,
 ) -> str:
     """Execute a task using an explicit graph/adapter."""
     _validate_task(task)
+    errors = _GraphFailure(raise_on_error)
     workspace_path = Path(workspace) if workspace is not None else None
     verify_spec = normalize_verify(verify)
     if context is not None:
         from .core import run_using as core_run_using
 
-        return core_run_using(
-            using=using,
-            task=task,
-            seed=seed,
-            intuition=intuition,
-            tags=tags,
-            context=context,
-            workspace=workspace_path,
-            process_name=process,
-            verify=verify_spec,
-        )
+        with errors as failure:
+            return core_run_using(
+                using=using,
+                task=task,
+                seed=seed,
+                intuition=intuition,
+                tags=tags,
+                context=context,
+                workspace=workspace_path,
+                process_name=process,
+                verify=verify_spec,
+                _graph_failure=failure,
+            )
     return _current_session().solve(
         using=using,
         task=task,
@@ -142,6 +147,7 @@ def solve(
         workspace=workspace_path,
         process=process,
         verify=verify_spec,
+        **({"raise_on_error": True} if raise_on_error else {}),
     )
 
 
@@ -235,22 +241,26 @@ def resume_run(
     context: Any | None = None,
     workspace: str | Path | None = None,
     verify: VerifyInput = None,
+    raise_on_error: bool = False,
 ) -> str:
     """Resume a run from checkpoint and continue execution on the same run ID."""
+    errors = _GraphFailure(raise_on_error)
     workspace_path = Path(workspace) if workspace is not None else None
     verify_spec = normalize_verify(verify)
     if context is not None:
         from .core import resume_run as core_resume_run
 
-        return core_resume_run(
-            episode_id,
-            checkpoint_id=checkpoint_id,
-            using=using,
-            caused_by=caused_by,
-            context=context,
-            workspace=workspace_path,
-            verify=verify_spec,
-        )
+        with errors as failure:
+            return core_resume_run(
+                episode_id,
+                checkpoint_id=checkpoint_id,
+                using=using,
+                caused_by=caused_by,
+                context=context,
+                workspace=workspace_path,
+                verify=verify_spec,
+                _graph_failure=failure,
+            )
     return _current_session().resume_run(
         episode_id,
         checkpoint_id=checkpoint_id,
@@ -258,6 +268,7 @@ def resume_run(
         caused_by=caused_by,
         workspace=workspace_path,
         verify=verify_spec,
+        **({"raise_on_error": True} if raise_on_error else {}),
     )
 
 
@@ -272,25 +283,29 @@ async def solve_async(
     workspace: str | Path | None = None,
     process: str | None = None,
     verify: VerifyInput = None,
+    raise_on_error: bool = False,
 ) -> str:
     """Execute a task using an explicit graph/adapter (async)."""
     _validate_task(task)
+    errors = _GraphFailure(raise_on_error)
     workspace_path = Path(workspace) if workspace is not None else None
     verify_spec = normalize_verify(verify)
     if context is not None:
         from .core import solve_async as core_solve_async
 
-        return await core_solve_async(
-            task=task,
-            using=using,
-            seed=seed,
-            intuition=intuition,
-            tags=tags,
-            context=context,
-            workspace=workspace_path,
-            process=process,
-            verify=verify_spec,
-        )
+        with errors as failure:
+            return await core_solve_async(
+                task=task,
+                using=using,
+                seed=seed,
+                intuition=intuition,
+                tags=tags,
+                context=context,
+                workspace=workspace_path,
+                process=process,
+                verify=verify_spec,
+                _graph_failure=failure,
+            )
     return await _current_session().solve_async(
         using=using,
         task=task,
@@ -300,6 +315,7 @@ async def solve_async(
         workspace=workspace_path,
         process=process,
         verify=verify_spec,
+        **({"raise_on_error": True} if raise_on_error else {}),
     )
 
 

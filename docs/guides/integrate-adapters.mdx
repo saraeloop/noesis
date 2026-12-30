@@ -569,29 +569,38 @@ episode_id = ns.solve("task", using=adapter)
 
 ## Error handling
 
-Noēsis treats exceptions as failures. Raise to mark a failed action:
+By default, a failed graph call can return an episode ID. Use that ID to
+inspect the recorded outcome. If the application handles a particular
+exception directly, opt in for that call.
 
 ```python
 import noesis as ns
 
 
-def safe_adapter(task: str) -> dict:
-    # Your logic
-    result = process(task)
-    if not result:
-        raise ValueError("empty result")
-    return {"result": result}
+class EmptyResult(ValueError):
+    pass
 
 
-episode_id = ns.solve("risky task", using=safe_adapter)
-summary = ns.summary.read(episode_id)
+def first_word(task: str) -> str:
+    words = task.split()
+    if not words:
+        raise EmptyResult("expected at least one word")
+    return words[0]
 
-# Check status
-if summary["metrics"]["success"] == 0:
-    events = list(ns.events.read(episode_id))
-    reflect_event = next(e for e in events if e["phase"] == "reflect")
-    print(f"Failed: {reflect_event['payload'].get('reasons')}")  # ["adapter_error"]
+
+episode_id = ns.solve("   ", using=first_word)
+print(ns.summary.read(episode_id)["adapter_result"])  # error
+
+try:
+    ns.solve("   ", using=first_word, raise_on_error=True)
+except EmptyResult:
+    print("Enter a non-empty task")
 ```
+
+These are two independent calls. The raising call has no guaranteed ID
+delivery. A graph may have performed external work before it failed.
+Avoid automatic retries. See [graph exception propagation](/reference/python-api#graph-exception-propagation)
+for async, continuation and cleanup behavior.
 
 ## Using string sources
 

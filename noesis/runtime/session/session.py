@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, MutableMapping, Optional
 
+from noesis._graph_errors import _GraphFailure
 from noesis.context import RuntimeContext
 from noesis.interfaces.config import ConfigPort, ConfigSnapshot
 from noesis.intuition import Intuition
@@ -110,14 +111,16 @@ class NoesisSession:
         workspace: str | Path | None = None,
         process: str | None = None,
         verify: "VerifyInput" = None,
+        raise_on_error: bool = False,
     ) -> str:
         """Execute a task using a supplied graph/adapter."""
         from noesis.core import run_using as core_run_using
 
+        errors = _GraphFailure(raise_on_error)
         merged_tags = self._config.merge_tags(tags)
         workspace_path = Path(workspace) if workspace is not None else None
         verify_specs = normalize_verify(verify)
-        with self._lock.scoped(wait=True):
+        with errors as failure, self._lock.scoped(wait=True):
             return core_run_using(
                 using=using,
                 task=task,
@@ -127,6 +130,7 @@ class NoesisSession:
                 context=self._context,
                 workspace=workspace_path,
                 verify=verify_specs,
+                _graph_failure=failure,
                 determinism=self._config.determinism,
                 process_name=process,
             )
@@ -201,13 +205,15 @@ class NoesisSession:
         caused_by: str | None = None,
         workspace: str | Path | None = None,
         verify: "VerifyInput" = None,
+        raise_on_error: bool = False,
     ) -> str:
         """Resume lifecycle evidence and continue execution on the same run."""
         from noesis.core import resume_run as core_resume_run
 
+        errors = _GraphFailure(raise_on_error)
         workspace_path = Path(workspace) if workspace is not None else None
         verify_specs = normalize_verify(verify)
-        with self._lock.scoped():
+        with errors as failure, self._lock.scoped():
             return core_resume_run(
                 run_id,
                 checkpoint_id=checkpoint_id,
@@ -216,6 +222,7 @@ class NoesisSession:
                 context=self._context,
                 workspace=workspace_path,
                 verify=verify_specs,
+                _graph_failure=failure,
                 determinism=self._config.determinism,
             )
 
@@ -230,14 +237,16 @@ class NoesisSession:
         workspace: str | Path | None = None,
         process: str | None = None,
         verify: "VerifyInput" = None,
+        raise_on_error: bool = False,
     ) -> str:
         """Execute a task using a supplied graph/adapter (async)."""
         from noesis.core import run_using_async as core_run_using_async
 
+        errors = _GraphFailure(raise_on_error)
         merged_tags = self._config.merge_tags(tags)
         workspace_path = Path(workspace) if workspace is not None else None
         verify_specs = normalize_verify(verify)
-        with self._lock.scoped():
+        with errors as failure, self._lock.scoped():
             return await core_run_using_async(
                 using=using,
                 task=task,
@@ -247,6 +256,7 @@ class NoesisSession:
                 context=self._context,
                 workspace=workspace_path,
                 verify=verify_specs,
+                _graph_failure=failure,
                 determinism=self._config.determinism,
                 process_name=process,
             )
