@@ -32,9 +32,6 @@ class _DummyNS:
         self.summary = _DummySummary(summary)
         self.events = _DummyEvents(events)
 
-    def run(self, *, task: str, context=None, workspace=None, process=None, verify=None):
-        return "ep_test"
-
 
 def _fake_context(summary: dict, events: list[dict], runs_dir: Path):
     ns = _DummyNS(summary, events)
@@ -54,30 +51,20 @@ def _fake_context(summary: dict, events: list[dict], runs_dir: Path):
 
 
 def test_cli_run_prints_summary(monkeypatch: pytest.MonkeyPatch, capsys, tmp_path: Path) -> None:
-    summary = {
-        "episode_id": "ep_test",
-        "task": "Run task",
-        "started_at": "2025-01-01T00:00:00Z",
-        "duration_sec": 1.2,
-        "adapter_result": "success",
-        "outcome": "success_unverified",
-        "verification": {"provided": False, "passed": None, "assertions": [], "workspace_diff": None, "error": None},
-        "flags": {"mode": "off"},
-        "metrics": {"success": 1, "plan_adherence": 1.0, "veto_count": 0, "tool_coverage": 1.0},
-    }
-    events = []
+    import noesis as ns
+
     monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setattr(
-        "noesis.cli.__main__.build_context",
-        lambda options, port_specs: _fake_context(summary, events, tmp_path),
-    )
-    code = cli_main(["run", "Run task"])
+    session = ns.create_session()
+    session.configure(runs_dir=str(tmp_path), learn_mode="off")
+    with ns.session_provider().use(session):
+        code = cli_main(["run", "Run task"])
+    episode, = (tmp_path / ".noesis/episodes").glob("ep_*")
     out = capsys.readouterr().out
     assert code == 0
     assert "Agent" in out
     assert "Verify" in out
     assert "Outcome" in out
-    assert "noesis view ep_test" in out
+    assert f"noesis view {episode.name}" in out
 
 
 def test_view_strict_validates_and_preserves_json(demo_run: Path, tmp_path: Path, capsys) -> None:
