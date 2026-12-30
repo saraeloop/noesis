@@ -153,8 +153,10 @@ class FileContainsAssertion:
             text = context.file_reader.read_text(self.path)
         except FileNotFoundError:
             return AssertionResult(self.name, self.path, False, f"file_not_found: {self.path}")
-        except OSError as exc:
-            return AssertionResult(self.name, self.path, False, f"file_read_error: {exc}")
+        except (OSError, UnicodeDecodeError) as exc:
+            # Keep decoder diagnostics and input bytes out of persisted evidence.
+            detail = "text decoding failed" if isinstance(exc, UnicodeDecodeError) else str(exc)
+            return AssertionResult(self.name, self.path, False, f"file_read_error: {detail}")
         if self.content in text:
             return AssertionResult(self.name, self.path, True, None)
         return AssertionResult(self.name, self.path, False, "substring_not_found")
