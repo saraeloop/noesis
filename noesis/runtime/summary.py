@@ -14,7 +14,7 @@ from noesis.state.episode import EpisodeSummary
 from noesis.trace.events import read_events, write_event
 from noesis.runtime.serialization import canonical_dumps
 from noesis.trace.summary import write_summary
-from noesis.domain.faculties import validate_hook_sequence
+from noesis.domain.faculties.hooks import validate_event_hooks
 from noesis.intuition import Intuition, IntuitionMode
 from noesis.interfaces.config import ConfigSnapshot
 
@@ -66,7 +66,7 @@ def finalize_summary(
 ) -> None:
     snapshot = config
     events = read_events(run_dir)
-    validate_hook_sequence([event.get("phase", "") for event in events if isinstance(event.get("phase"), str)])
+    validate_event_hooks(events)
     duration_sec = compute_duration(events)
 
     flags: Dict[str, Any] = {

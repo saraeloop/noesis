@@ -26,7 +26,7 @@ from noesis.domain.faculties.direction import PlannerDirective, DirectiveStatus
 from noesis.domain.planner.interfaces import EventBus
 from noesis.domain.state import PlanStep
 from noesis.diagnostics.validators import is_valid_sha256_state_hash
-from noesis.runtime.artifacts.ids import action_candidate_uuid, governance_uuid
+from noesis.runtime.artifacts.ids import action_candidate_uuid, directive_uuid, governance_uuid
 from noesis.usecases.actuation.evidence import project_payload
 
 
@@ -119,28 +119,13 @@ def govern_pre_act_action(
         ),
         error=governance_error,
     )
-    candidate_cause = caused_by
-    governance_cause: UUID | None = None
-    if (
-        governance_result.decision is GovernanceDecision.VETO
-        and mode is GovernanceMode.ENFORCE
-        and governance_error is None
-    ):
-        blocked_direction_id = _emit_governance_blocked_direction(
-            event_bus=event_bus,
-            plan=plan,
-            governance_result=governance_result,
-            caused_by=caused_by,
-        )
-        candidate_cause = blocked_direction_id
-        governance_cause = blocked_direction_id
-    candidate_event_id = event_bus.emit_action_candidate(
-        candidate=recorded,
-        caused_by=candidate_cause,
-    )
-    governance_event_id = event_bus.emit_governance(
-        result=governance_result,
-        caused_by=governance_cause or candidate_event_id,
+    candidate_event_id = event_bus.emit_action_candidate(candidate=recorded, caused_by=caused_by)
+    governance_event_id = emit_governance_decision(
+        event_bus=event_bus,
+        episode_id=episode_id,
+        plan=plan,
+        governance_result=governance_result,
+        caused_by=candidate_event_id,
     )
 
     if governance_error and mode is GovernanceMode.ENFORCE and failure_policy is GovernanceFailurePolicy.FAIL_CLOSED:
@@ -246,14 +231,23 @@ def _governance_error_payload(exc: Exception) -> Dict[str, object]:
     return payload
 
 
-def _emit_governance_blocked_direction(
+def emit_governance_decision(
     *,
+    episode_id: str,
     event_bus: EventBus,
     plan: Sequence[PlanStep],
     governance_result: GovernanceResult,
     caused_by: UUID | None,
 ) -> UUID:
+    """Return the decision's event ID even when a consequence follows it."""
+    governance_event_id = event_bus.emit_governance(result=governance_result, caused_by=caused_by)
+    if not governance_result.enforced:
+        return governance_event_id
+
+    # A rule can veto more than once. The event ID identifies this occurrence
+    # and follows the episode's existing seeded or random ID factory.
     directive = PlannerDirective(
+        legacy_directive_id=directive_uuid(episode_id, 0, f"governance_veto:{governance_event_id}"),
         steps=[step.id for step in plan],
         status=DirectiveStatus.BLOCKED,
         reason="governance_veto",
@@ -270,8 +264,9 @@ def _emit_governance_blocked_direction(
             "policy": governance_result.policy_id,
         }
     )
-    return event_bus.emit_direction_payload(
+    event_bus.emit_direction_payload(
         payload=payload,
         agent_id=governance_result.policy_id,
-        caused_by=caused_by,
+        caused_by=governance_event_id,
     )
+    return governance_event_id

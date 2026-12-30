@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from noesis import events as runtime_events
-from noesis.domain.faculties.hooks import validate_hook_sequence
+from noesis.domain.faculties.hooks import validate_event_hooks, validate_hook_sequence
 from noesis.domain.planner.meta import MetaPlanner
 from noesis.domain.planner.minimal import MinimalActuator, MinimalPlanner
 from noesis.domain.state import LineageTracker
@@ -48,7 +48,7 @@ def test_validate_hook_sequence_rejects_bad_ordering() -> None:
         validate_hook_sequence(["observe", "direction", "governance", "action_candidate", "act"])
 
 
-def test_enforce_veto_orders_direction_before_governance(tmp_path: Path) -> None:
+def test_enforce_veto_orders_blocked_direction_after_governance(tmp_path: Path) -> None:
     run_dir = tmp_path / "run-order"
     run_dir.mkdir()
     context = EpisodeContext(
@@ -89,9 +89,103 @@ def test_enforce_veto_orders_direction_before_governance(tmp_path: Path) -> None
 
     recorded = read_events(run_dir)
     phases = [evt.get("phase") for evt in recorded if isinstance(evt.get("phase"), str)]
-    validate_hook_sequence(phases)
+    validate_event_hooks(recorded)
     assert "direction" in phases and "governance" in phases
-    assert phases.index("direction") < phases.index("governance")
+    assert phases.index("action_candidate") < phases.index("governance") < phases.index("direction")
     assert "act" not in phases
     terminate = [evt for evt in recorded if evt.get("phase") == "terminate"]
     assert terminate and terminate[-1]["payload"]["status"] == "vetoed"
+
+
+@pytest.mark.parametrize("damage", [
+    "audit", "error", "unrelated", "duplicate", "forward", "late planning", "applied",
+    "candidate parent", "decision parent", "older attempt", "interrupt parent", "wrong rule",
+])
+def test_only_current_veto_can_explain_blocked_direction(damage):
+    events = [
+        {"id": "old", "phase": "governance", "episode_id": "ep"},
+        {"id": "resume", "phase": "runtime", "event_type": "run.resume", "episode_id": "ep"},
+        {"id": "candidate", "phase": "action_candidate", "caused_by": "resume", "episode_id": "ep"},
+        {"id": "decision", "phase": "governance", "caused_by": "candidate", "episode_id": "ep",
+         "payload": {"decision": "veto", "enforced": True, "mode": "enforce", "rule_id": "rule", "policy_id": "policy"}},
+        {"id": "block", "phase": "direction", "caused_by": "decision", "episode_id": "ep",
+         "payload": {"reason": "governance_veto", "status": "blocked", "applied": False,
+                     "rule_id": "rule", "policy_id": "policy"}},
+        {"id": "interrupt", "phase": "runtime", "event_type": "run.interrupt",
+         "caused_by": "decision", "episode_id": "ep"},
+    ]
+    validate_event_hooks(events)
+    if damage == "audit":
+        events[3]["payload"]["mode"] = "audit"
+    elif damage == "error":
+        events[3]["payload"]["error"] = {}
+    elif damage == "unrelated":
+        events[4]["caused_by"] = "resume"
+    elif damage == "duplicate":
+        events[0]["id"] = "decision"
+    elif damage == "forward":
+        events[4]["caused_by"] = "interrupt"
+    elif damage == "late planning":
+        events.append({"phase": "direction", "payload": {"status": "applied"}})
+    elif damage == "applied":
+        events[4]["payload"]["applied"] = True
+    elif damage == "candidate parent":
+        events[2]["caused_by"] = "old"
+    elif damage == "decision parent":
+        events[3]["caused_by"] = "resume"
+    elif damage == "older attempt":
+        events[4]["caused_by"] = "old"
+    elif damage == "interrupt parent":
+        events[5]["caused_by"] = "block"
+    elif damage == "wrong rule":
+        events[4]["payload"]["rule_id"] = "different"
+    with pytest.raises(ValueError):
+        validate_event_hooks(events)
+
+
+@pytest.mark.parametrize("damage", [
+    "intervening allow", "early interrupt", "second interrupt", "late interrupt", "planning cycle",
+    "runtime candidate", "runtime governance", "fake interrupt", "fake resume", "wrong version",
+])
+def test_veto_requires_the_exact_parent_role(tmp_path, damage):
+    import noesis as ns
+
+    session = ns.create_session()
+    session.configure(runs_dir=str(tmp_path), governance_mode="enforce", governance_pause_on_veto=True)
+    with ns.session_provider().use(session):
+        episode = ns.run("Danger", intuition=False)
+        events = list(ns.events.read(episode))
+    validate_event_hooks(events)
+    candidate, = [e for e in events if e["phase"] == "action_candidate"]
+    decision, = [e for e in events if e["phase"] == "governance"]
+    interrupt, = [e for e in events if e.get("event_type") == "run.interrupt"]
+    extra = {"id": "extra", "episode_id": episode, "caused_by": candidate["id"]}
+    if damage == "intervening allow":
+        events.insert(events.index(decision), {
+            **decision, **extra, "payload": {**decision["payload"], "decision": "allow", "enforced": False},
+        })
+        decision["caused_by"] = extra["id"]
+    elif damage == "early interrupt":
+        events.insert(events.index(decision), {**interrupt, **extra})
+        decision["caused_by"] = extra["id"]
+    elif damage == "second interrupt":
+        events.insert(events.index(interrupt), {**interrupt, "id": extra["id"]})
+    elif damage == "late interrupt":
+        events.insert(events.index(interrupt), {**extra, "phase": "terminate", "payload": {"status": "vetoed"}})
+    elif damage == "runtime candidate":
+        candidate.update(phase="runtime", event_type="action_candidate", payload={})
+    elif damage == "runtime governance":
+        decision.update(phase="runtime", event_type="governance")
+    elif damage == "fake interrupt":
+        interrupt.update(phase="run.interrupt", event_type="unrelated")
+    elif damage == "fake resume":
+        decision["caused_by"] = "foreign"
+        events.append({**extra, "phase": "run.resume", "event_type": "other"})
+    elif damage == "wrong version":
+        block, = [e for e in events if e["phase"] == "direction"]
+        block["payload"]["policy_version"] = "wrong"
+    else:
+        events.insert(events.index(candidate), {**extra, "phase": "direction", "payload": {"status": "applied"}})
+        candidate["caused_by"] = extra["id"]
+    with pytest.raises(ValueError):
+        validate_event_hooks(events)

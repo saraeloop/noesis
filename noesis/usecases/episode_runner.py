@@ -52,8 +52,9 @@ from noesis.domain.verification import Assertion, FileContentReader, SnapshotPat
 from noesis.runtime.plan_projection import project_plan_state
 from noesis.runtime.state_projection import project_actions
 from noesis.usecases.direction_handoff import recorded_handoff
+from noesis.usecases.action_gating import emit_governance_decision
 from noesis.usecases.actuation.candidate_builder import DefaultActionCandidateBuilder
-from noesis.usecases.actuation.governed_actuator import ActionCandidateBuilder, GovernedActuator
+from noesis.usecases.actuation.governed_actuator import ActionCandidateBuilder, GateVeto, GovernedActuator
 from noesis.usecases.snapshot_artifacts import SnapshotArtifactWriter
 from noesis.usecases.verification_evaluator import AdapterResult, OutcomeStatus, compute_outcome, evaluate_verification
 from .hooks.meta_phase import CompositeMetaPhaseHook, MetaPhaseHook, NullMetaPhaseHook
@@ -1133,22 +1134,12 @@ class EpisodeRunner:
                 ),
                 error=governance_error,
             )
-            blocked_direction_id: Optional[UUID] = None
-            if (
-                governance_result.decision is GovernanceDecision.VETO
-                and mode is GovernanceMode.ENFORCE
-                and governance_error is None
-            ):
-                blocked_direction_id = _emit_governance_blocked_direction(
-                    event_bus=self._deps.event_bus,
-                    plan=plan,
-                    governance_result=governance_result,
-                    caused_by=latest_direction_id or plan_anchor,
-                )
-                latest_direction_id = blocked_direction_id
-            governance_event_id = self._deps.event_bus.emit_governance(
-                result=governance_result,
-                caused_by=blocked_direction_id or latest_direction_id or plan_anchor,
+            governance_event_id = emit_governance_decision(
+                event_bus=self._deps.event_bus,
+                episode_id=context.episode_id,
+                plan=plan,
+                governance_result=governance_result,
+                caused_by=latest_direction_id or plan_anchor,
             )
             recorder = self._resolve_prompt_recorder(request.context)
             if recorder:
@@ -1183,8 +1174,9 @@ class EpisodeRunner:
                     _ = self._clock.stop(token)
                     paused = self._pause_on_governance_veto(
                         context=context,
-                        governance_result=governance_result,
-                        caused_by=governance_event_id or blocked_direction_id or latest_direction_id or plan_anchor,
+                        message=governance_result.message,
+                        rule_id=governance_result.rule_id,
+                        caused_by=governance_event_id,
                     )
                     return paused, None
                 _ = self._clock.stop(token)
@@ -1216,12 +1208,9 @@ class EpisodeRunner:
                 _ = self._clock.stop(token)
                 paused = self._pause_on_governance_veto(
                     context=context,
-                    governance_result=self._governance_result_from_veto_actuation(
-                        actuation=actuation,
-                        mode=mode,
-                        failure_policy=failure_policy,
-                    ),
-                    caused_by=self._latest_event_uuid(context.run_dir) or latest_direction_id or plan_anchor,
+                    message=actuation.summary,
+                    rule_id=next((r for r in actuation.reasons if isinstance(r, str) and r.strip()), "rule:governance.veto"),
+                    caused_by=actuation.governance_event_id if isinstance(actuation, GateVeto) else None,
                 )
                 return paused, None
             _ = self._clock.stop(token)
@@ -1318,22 +1307,12 @@ class EpisodeRunner:
                 ),
                 error=governance_error,
             )
-            blocked_direction_id: Optional[UUID] = None
-            if (
-                governance_result.decision is GovernanceDecision.VETO
-                and mode is GovernanceMode.ENFORCE
-                and governance_error is None
-            ):
-                blocked_direction_id = _emit_governance_blocked_direction(
-                    event_bus=self._deps.event_bus,
-                    plan=plan,
-                    governance_result=governance_result,
-                    caused_by=latest_direction_id or plan_anchor,
-                )
-                latest_direction_id = blocked_direction_id
-            governance_event_id = self._deps.event_bus.emit_governance(
-                result=governance_result,
-                caused_by=blocked_direction_id or latest_direction_id or plan_anchor,
+            governance_event_id = emit_governance_decision(
+                event_bus=self._deps.event_bus,
+                episode_id=context.episode_id,
+                plan=plan,
+                governance_result=governance_result,
+                caused_by=latest_direction_id or plan_anchor,
             )
             recorder = self._resolve_prompt_recorder(request.context)
             if recorder:
@@ -1368,8 +1347,9 @@ class EpisodeRunner:
                     _ = self._clock.stop(token)
                     paused = self._pause_on_governance_veto(
                         context=context,
-                        governance_result=governance_result,
-                        caused_by=governance_event_id or blocked_direction_id or latest_direction_id or plan_anchor,
+                        message=governance_result.message,
+                        rule_id=governance_result.rule_id,
+                        caused_by=governance_event_id,
                     )
                     return paused, None
                 _ = self._clock.stop(token)
@@ -1402,12 +1382,9 @@ class EpisodeRunner:
                 _ = self._clock.stop(token)
                 paused = self._pause_on_governance_veto(
                     context=context,
-                    governance_result=self._governance_result_from_veto_actuation(
-                        actuation=actuation,
-                        mode=mode,
-                        failure_policy=failure_policy,
-                    ),
-                    caused_by=self._latest_event_uuid(context.run_dir) or latest_direction_id or plan_anchor,
+                    message=actuation.summary,
+                    rule_id=next((r for r in actuation.reasons if isinstance(r, str) and r.strip()), "rule:governance.veto"),
+                    caused_by=actuation.governance_event_id if isinstance(actuation, GateVeto) else None,
                 )
                 return paused, None
             _ = self._clock.stop(token)
@@ -1505,77 +1482,37 @@ class EpisodeRunner:
         self,
         *,
         context: EpisodeContextPort,
-        governance_result: GovernanceResult,
+        message: str | None,
+        rule_id: str,
         caused_by: UUID | None,
     ) -> ActuationResult:
         service = self._deps.run_lifecycle
         if service is None:  # pragma: no cover - defensive guard
             return ActuationResult(
                 status=OUTCOME_STATUS_VETOED,
-                summary=governance_result.message or "Episode vetoed by governance",
+                summary=message or "Episode vetoed by governance",
                 metrics={},
-                reasons=[governance_result.rule_id],
+                reasons=[rule_id],
                 success=False,
             )
         interrupt_parent = str(caused_by) if caused_by is not None else None
         interrupt_id = service.interrupt(
             context.episode_id,
-            reason=governance_result.message or "Governance veto",
+            reason=message or "Governance veto",
             caused_by=interrupt_parent,
         )
         # The ID belongs in state, but the checkpoint must hash that final state.
         checkpoint_id = service.reserve_checkpoint_id()
-        base_message = governance_result.message or "Governance veto"
+        base_message = message or "Governance veto"
         summary = f"{base_message} (paused at checkpoint {checkpoint_id})"
         return _VetoPause(
             pending=PendingCheckpoint(checkpoint_id, interrupt_id),
             status="interrupted",
             summary=summary,
             metrics={},
-            reasons=[governance_result.rule_id, f"checkpoint:{checkpoint_id}"],
+            reasons=[rule_id, f"checkpoint:{checkpoint_id}"],
             success=False,
         )
-
-    def _governance_result_from_veto_actuation(
-        self,
-        *,
-        actuation: ActuationResult,
-        mode: GovernanceMode,
-        failure_policy: GovernanceFailurePolicy,
-    ) -> GovernanceResult:
-        rule_id = next(
-            (reason for reason in actuation.reasons if isinstance(reason, str) and reason.strip()),
-            "rule:governance.veto",
-        )
-        message = actuation.summary or "Episode vetoed by governance"
-        result = GovernanceResult(
-            decision=GovernanceDecision.VETO,
-            rule_id=rule_id,
-            score=1.0,
-            message=message,
-            policy_id="policy:runtime.governance",
-            policy_version="1.0.0",
-            policy_kind="rules",
-        )
-        return with_governance_context(
-            result,
-            mode=mode,
-            failure_policy=failure_policy,
-            enforced=mode is GovernanceMode.ENFORCE,
-            error=None,
-        )
-
-    def _latest_event_uuid(self, run_dir: Path) -> UUID | None:
-        events = self._event_history.read(run_dir)
-        if not events:
-            return None
-        event_id = events[-1].get("id")
-        if not isinstance(event_id, str):
-            return None
-        try:
-            return UUID(event_id)
-        except ValueError:
-            return None
 
     @staticmethod
     def _is_nonterminal_status(status: str) -> bool:
@@ -1826,34 +1763,3 @@ def _governance_error_payload(exc: Exception) -> Dict[str, object]:
     if isinstance(exc, TimeoutError):
         payload["timeout"] = True
     return payload
-
-
-def _emit_governance_blocked_direction(
-    *,
-    event_bus: EventBus,
-    plan: Sequence[PlanStep],
-    governance_result: GovernanceResult,
-    caused_by: UUID | None,
-) -> UUID:
-    directive = PlannerDirective(
-        steps=[step.id for step in plan],
-        status=DirectiveStatus.BLOCKED,
-        reason="governance_veto",
-        applied=False,
-        policy_id=governance_result.policy_id,
-        policy_version=governance_result.policy_version,
-        policy_kind=governance_result.policy_kind,
-    )
-    payload = directive.to_mapping()
-    payload.update(
-        {
-            "rule_id": governance_result.rule_id,
-            "score": governance_result.score,
-            "policy": governance_result.policy_id,
-        }
-    )
-    return event_bus.emit_direction_payload(
-        payload=payload,
-        agent_id=governance_result.policy_id,
-        caused_by=caused_by,
-    )
