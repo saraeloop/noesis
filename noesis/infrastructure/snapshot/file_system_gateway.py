@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotCaptureError, SnapshotPolicy
+from noesis.domain.snapshot import DEFAULT_IGNORE, Snapshot, SnapshotCaptureError, SnapshotPolicy, SnapshotTraversalError
 
 
 def _has_ignored_segment(relative_path: Path, ignore: Sequence[str]) -> bool:
@@ -23,9 +23,9 @@ def _hash_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
     return hasher.hexdigest()
 
 
-def _iter_files(workspace: Path, ignore: Sequence[str]) -> Iterable[tuple[str, Path]]:
+def _iter_files(workspace: Path, ignore: Sequence[str], errors: list[OSError]) -> Iterable[tuple[str, Path]]:
     entries: list[tuple[str, Path]] = []
-    for root, dirs, files in os.walk(workspace, followlinks=False):
+    for root, dirs, files in os.walk(workspace, followlinks=False, onerror=errors.append):
         root_path = Path(root)
         relative_root = root_path.relative_to(workspace)
         if relative_root.parts and _has_ignored_segment(relative_root, ignore):
@@ -54,12 +54,17 @@ class FileSystemSnapshotGateway:
     """Capture and persist workspace snapshots on the local filesystem."""
 
     def capture(self, workspace: Path, ignore: Sequence[str] = DEFAULT_IGNORE) -> Snapshot:
+        # Preserve read failures on visible files even when another subtree
+        # cannot be listed. Never return the partial inventory.
+        errors: list[OSError] = []
         try:
             files = {
-                rel_path: _hash_file(path) for rel_path, path in _iter_files(workspace, ignore)
+                rel_path: _hash_file(path) for rel_path, path in _iter_files(workspace, ignore, errors)
             }
         except OSError as exc:
             raise SnapshotCaptureError(f"snapshot_capture_failed: {exc}") from exc
+        if errors:
+            raise SnapshotTraversalError(f"snapshot_capture_failed: {errors[0]}") from errors[0]
         return Snapshot(
             workspace_root=workspace.resolve().as_posix(),
             files=files,

@@ -30,6 +30,35 @@ class SnapshotArtifactWriter:
     clock: SnapshotClock
     immutability_guard: ArtifactImmutabilityGuard
 
+    def discard_stale_capture(self, *, phase: Literal["pre", "post"], run_dir: Path) -> None:
+        """Invalidate only superseded snapshot slots in the current unsealed episode."""
+        directory = run_dir / "snapshots"
+        if directory.is_symlink():
+            raise ValueError("snapshot directory must not be a symlink")
+        if not directory.exists():
+            return
+        # A failed pre-capture supersedes both slots from the paused attempt.
+        # A failed post-capture must leave the current pre-capture intact.
+        slots = ("pre", "post") if phase == "pre" else ("post",)
+        paths = [directory / f"{name}.json" for name in slots]
+        metadata = self.metadata_store.path_for(snapshots_dir=directory)
+        if metadata.is_symlink():
+            raise ValueError("snapshot metadata must not be a symlink")
+        for path in [*paths, metadata]:
+            self.immutability_guard.ensure_write_allowed(
+                episode_dir=run_dir,
+                artifact=path.relative_to(run_dir).as_posix(),
+                mode=ArtifactWriteMode.OVERWRITE,
+            )
+        times = self.metadata_store.load(snapshots_dir=directory)
+        if times and (times.post is not None or phase == "pre"):
+            self.metadata_store.save(
+                snapshots_dir=directory,
+                times=SnapshotCaptureTimes(pre=times.pre if phase == "post" else None),
+            )
+        for path in paths:
+            path.unlink(missing_ok=True)
+
     def capture_and_store(
         self,
         *,
