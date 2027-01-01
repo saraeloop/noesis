@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional, List
 import hashlib
 
 from noesis.state.episode import EpisodeSummary
-from noesis.trace.events import read_events, write_event
+from noesis.trace.events import _write_runtime_event as write_event, read_events
 from noesis.runtime.serialization import canonical_dumps
 from noesis.trace.summary import write_summary
 from noesis.domain.faculties.hooks import validate_event_hooks

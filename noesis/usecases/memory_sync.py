@@ -9,7 +9,7 @@ from typing import Any, Dict
 from ..domain.memory import build_episode_fact
 from ..interfaces.memory import Fact
 from ..runtime.config_provider import RuntimeContext
-from ..trace.events import write_event
+from ..trace.events import _write_runtime_event as write_event
 from ..trace.summary import read_summary
 
 LONG_TERM_CAPABILITY = "long_term_memory"

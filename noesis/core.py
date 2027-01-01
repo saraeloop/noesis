@@ -835,8 +835,14 @@ def _init_clock(
     if determinism:
         from noesis.runtime.determinism import DeterministicClock
 
+        start_at = determinism.clock.start_at
+        if resume_at is not None and resume_at > start_at:
+            # Resume at the persisted instant. Keep the producer's configured
+            # offset fixed so a zone transition cannot change tick arithmetic.
+            offset = start_at.utcoffset()
+            start_at = resume_at.astimezone(timezone(offset)) if offset is not None else resume_at
         run_clock = DeterministicClock(
-            start_at=max(determinism.clock.start_at, resume_at) if resume_at else determinism.clock.start_at,
+            start_at=start_at,
             tick_ms=determinism.clock.tick_ms,
         )
         return run_clock, lambda: run_clock.now().isoformat()

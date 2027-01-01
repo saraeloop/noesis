@@ -886,7 +886,7 @@ class EpisodeRunner:
         }
         if caused_by is not None:
             record["caused_by"] = str(caused_by)
-        from noesis.trace.events import write_event
+        from noesis.trace.events import _write_runtime_event as write_event
 
         write_event(request.context.run_dir, record)
 

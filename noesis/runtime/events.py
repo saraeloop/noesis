@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from uuid import UUID, uuid4
 
-from noesis.trace.events import read_events, write_event
+from noesis.trace.events import _write_runtime_event as write_event, read_events
 
 from .utils import now
 
