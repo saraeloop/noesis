@@ -38,7 +38,8 @@ def test_state_artifact_written(tmp_path) -> None:
 
         events = read_events(state_path.parent)
         start_event = next(event for event in events if event.get("phase") == "start")
-        assert payload["episode"]["started_at"] == start_event["timestamp"]
+        assert payload["episode"]["started_at"].endswith("Z")
+        assert start_event["timestamp"] == payload["episode"]["started_at"].removesuffix("Z") + "+00:00"
 
         projection = project_state_projection(events)
         assert projection is not None

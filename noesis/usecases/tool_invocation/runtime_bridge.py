@@ -25,7 +25,7 @@ from noesis.domain.tool_contract import (
 from noesis.runtime.artifacts.ids import action_candidate_uuid
 from noesis.runtime.artifacts.manifest import compute_sha256
 from noesis.runtime.utils import now
-from noesis.trace.events import read_events, write_event
+from noesis.trace.events import _write_runtime_event as write_event, read_events
 from noesis.usecases.governed_actuation import EpisodeActuationBindings
 
 from .execute_prepared_tool_invocation import execute_prepared_tool_invocation

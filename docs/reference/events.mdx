@@ -53,7 +53,7 @@ Every event follows this base structure:
 ```json
 {
   "id": "evt_abc123",
-  "timestamp": "2024-01-15T10:30:00.512Z",
+  "timestamp": "2024-01-15T10:30:00.512000+00:00",
   "episode_id": "ep_01JH6Z2V9Q2K6Y6N0QZ7K2QW8C",
   "phase": "plan",
   "agent_id": "planner.minimal",
@@ -62,8 +62,8 @@ Every event follows this base structure:
   },
   "evidence_ids": ["event:observe:1"],
   "metrics": {
-    "started_at": "2024-01-15T10:30:00.500Z",
-    "completed_at": "2024-01-15T10:30:00.512Z",
+    "started_at": "2024-01-15T10:30:00.500000+00:00",
+    "completed_at": "2024-01-15T10:30:00.512000+00:00",
     "duration_ms": 12.7
   },
   "caused_by": "evt_xyz789"
@@ -130,11 +130,19 @@ ID of the event that caused this one (for lineage tracking).
 
 ### Emission constraints
 
-Runtime writers validate the persisted record, not just the caller input:
+New runtime-owned event timestamps use UTC with a `+00:00` suffix. Whole
+seconds appear as `2026-12-30T20:00:00+00:00`. A fractional second has six
+digits, as in `2026-12-30T20:00:00.000005+00:00`. This convention applies to
+the event envelope. Payload timestamps and caller-supplied trace records
+retain their existing formats.
+
+Compare parsed instants when reading historical or resumed traces. Earlier
+records can use `Z` or another valid offset. When instants tie, use append
+order and the event IDs in `caused_by` to follow the sequence.
 
 - `write_event()` adds `id` when omitted, but every stored event has an `id`.
-- `event.timestamp` must be an ISO 8601 string. When `metrics.completed_at` is present, the runtime aligns `event.timestamp` to that value.
-- Event timestamps cannot move backward. Non-metric events are clamped to the prior timestamp; metric-bearing events older than the prior event fail validation.
+- When `metrics.completed_at` is present, it supplies the exact ISO 8601 string for `event.timestamp`. A concrete Act keeps its recorded completion offset even if emission occurs later.
+- If the clock moves backward, a non-metric event uses the prior instant. A measured completion earlier than the previous event fails validation. The runtime never adds time to break a tie.
 - `metrics`, when present, must include `started_at`, `completed_at`, and numeric `duration_ms`.
 - Faculty phases (`intuition`, `direction`, `governance`, `insight`) receive a matching top-level `faculty` field.
 - Runtime lifecycle records use `phase="runtime"`, require `event_type`, and require `payload.status`.

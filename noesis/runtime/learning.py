@@ -20,7 +20,7 @@ from noesis.domain.learning.model import (
     derive_target_key,
 )
 from noesis.domain.learning.errors import MissingCausalLinkError
-from noesis.trace.events import write_event
+from noesis.trace.events import _write_runtime_event as write_event
 from noesis.domain.artifacts.immutability import ArtifactWriteMode
 from noesis.runtime.artifacts.immutability import default_artifact_guard
 

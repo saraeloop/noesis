@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Callable
 import json
 
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from noesis.exceptions import NoesisError
@@ -232,10 +232,28 @@ def _validate_event_schema(event: Dict[str, Any]) -> None:
 
 
 def write_event(dir_path: Path, event: Dict[str, Any], *, validate: bool = True) -> None:
-    """Append a single JSON event line (optionally schema-validated)."""
+    """Append a caller-supplied record with the existing timestamp rules."""
+    _append_event(dir_path, event, validate=validate, runtime_owned=False)
+
+
+def _write_runtime_event(dir_path: Path, event: Dict[str, Any]) -> None:
+    """Append an envelope timestamped by a runtime clock."""
+    _append_event(dir_path, event, validate=True, runtime_owned=True)
+
+
+def _append_event(
+    dir_path: Path, event: Dict[str, Any], *, validate: bool, runtime_owned: bool,
+) -> None:
     if "id" not in event:
         event["id"] = str(uuid4())
-    _normalize_event_timestamp(event, last_timestamp=_last_event_timestamp(dir_path))
+    timestamp = _normalize_event_timestamp(event, last_timestamp=_last_event_timestamp(dir_path))
+    # Format the chosen instant after the ordering check, including a clamp
+    # to a historical offset. A measured completion owns its representation.
+    if runtime_owned and event.get("metrics") is None:
+        instant = _parse_iso(timestamp)
+        if instant is None or instant.tzinfo is None:
+            raise ValueError("runtime clock must supply an ISO 8601 timestamp with a UTC offset")
+        event["timestamp"] = instant.astimezone(timezone.utc).isoformat(timespec="auto")
     phase = event.get("phase")
     if isinstance(phase, str) and phase in FACULTY_PHASES and "faculty" not in event:
         event["faculty"] = FACULTY_PHASES[phase]

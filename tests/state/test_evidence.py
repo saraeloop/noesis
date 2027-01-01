@@ -49,6 +49,8 @@ def _read(root, name):
 def _assert_snapshot(state, events, process, tags, mode, terminal):
     start = events[0]
     assert start["phase"] == "start"
+    # Wall-clock state retains Z while the envelope serializes the same instant in UTC.
+    assert start["timestamp"].endswith("+00:00")
     assert all(e["episode_id"] == start["episode_id"] for e in events)
     plan = project_plan_state(events)
     assert plan is not None
@@ -79,7 +81,7 @@ def _assert_snapshot(state, events, process, tags, mode, terminal):
         "episode": {
             "id": start["episode_id"],
             "seed": start["payload"]["seed"],
-            "started_at": start["timestamp"],
+            "started_at": start["timestamp"].removesuffix("+00:00") + "Z",
             "tags": tags,
             "intuition_mode": mode,
             "using": start["payload"]["using"].removeprefix("adapter:"),
