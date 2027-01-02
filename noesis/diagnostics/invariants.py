@@ -9,7 +9,7 @@ from noesis.diagnostics.validators import is_valid_sha256_state_hash
 from noesis.domain.action_candidates import ACTION_CANDIDATE_SCHEMA_VERSION
 from noesis.domain.faculties.hooks import validate_event_hooks
 from noesis.domain.run_lifecycle import RunLifecycleError
-from noesis.domain.tool_contract.event_names import TOOL_AUTHZ_PASSED, TOOL_EXECUTION_STARTED
+from noesis.domain.tool_contract.event_names import TOOL_AUTHZ_PASSED, TOOL_EXECUTION_STARTED, TOOL_REPLAYED
 from noesis.usecases.tool_invocation.recovery import denial_checkpoints
 
 _Event = Mapping[str, Any]
@@ -65,8 +65,64 @@ def _legacy_veto(events: list[_Event]) -> bool:
     )
 
 
-def _check_attempt(events: list[_Event], violations: list[InvariantViolation]) -> None:
+def _historical_veto(events: list[_Event]) -> bool:
+    """Recognize the old blocked-first topology in one reader attempt only.
+
+    This shape establishes neither producer provenance nor permission to dispatch.
+    The shared traversal still checks identities, checkpoint offsets and resumes.
+    """
+    if not events:
+        return False
+    resumed = _runtime(events[0], "run.resume")
+    start = 0 if resumed else next((i for i, e in enumerate(events) if e["phase"] == "plan"), len(events))
+    if any(e["phase"] not in ("start", "observe", "intuition", "interpret") for e in events[:start]):
+        return False
+    if len(events) < start + 5:
+        return False
+    anchor, block, candidate, decision, outcome = events[start:start + 5]
+    directive, policy = block["payload"], decision["payload"]
+    if (
+        block["phase"] != "direction" or block.get("caused_by") != anchor["id"]
+        or directive.get("reason") != "governance_veto" or directive.get("status") != "blocked"
+        or directive.get("applied") is not False
+        or candidate["phase"] != "action_candidate"
+        or decision["phase"] != "governance" or decision.get("caused_by") != block["id"]
+        or policy.get("decision") != "veto" or policy.get("mode") != "enforce"
+        or policy.get("enforced") is not True or policy.get("error") is not None
+        or any(not _identifier(policy.get(k)) or policy[k] != directive.get(k)
+               for k in ("rule_id", "policy_id", "policy_version", "policy_kind"))
+    ):
+        return False
+    for event in events:
+        name = event["payload"].get("event_name")
+        if name == TOOL_REPLAYED or (isinstance(name, str) and name.startswith("tool.execution.")):
+            return False
+        if event["payload"].get("dispatched", False) is not False:
+            return False
+    tail = events[start + 5:]
+    if outcome["phase"] == "terminate":
+        # The original terminal demo omitted the candidate parent.
+        parentless = not resumed and "caused_by" not in candidate
+        if outcome["payload"].get("status") != "vetoed" or "caused_by" in outcome:
+            return False
+    elif (
+        _runtime(outcome, "run.interrupt") and outcome.get("caused_by") == decision["id"]
+        and outcome["payload"].get("kind") == "run.interrupt" and outcome["payload"].get("status") == "interrupted"
+        and tail and _runtime(tail[0], "run.checkpoint") and tail[0].get("caused_by") == outcome["id"]
+        and tail[0]["payload"].get("kind") == "run.checkpoint" and tail[0]["payload"].get("status") == "paused"
+    ):
+        parentless = False
+        tail = tail[1:]
+    else:
+        return False
+    return (parentless or candidate.get("caused_by") == block["id"]) and all(
+        e["phase"] in ("insight", "memory", "learn") or _runtime(e, "run.state_projection") for e in tail
+    )
+
+
+def _check_attempt(events: list[_Event], violations: list[InvariantViolation], *, reader: bool) -> None:
     """Candidate and decision payload IDs can repeat on a later resume."""
+    historical = reader and _historical_veto(events)
     anchor = candidate = decision = None
     plan = None
     directed = False
@@ -91,7 +147,7 @@ def _check_attempt(events: list[_Event], violations: list[InvariantViolation]) -
             plan = anchor = identity
         elif phase == "direction":
             if payload.get("reason") == "governance_veto" or payload.get("status") == "blocked":
-                if not veto:
+                if not veto and not historical:
                     report("blocked Direction without a preceding enforced veto")
             else:
                 if (
@@ -104,10 +160,10 @@ def _check_attempt(events: list[_Event], violations: list[InvariantViolation]) -
         elif phase == "action_candidate":
             if not _identifier(payload.get("action_candidate_id")):
                 report("action_candidate missing action_candidate_id")
-            if payload.get("schema_version") != ACTION_CANDIDATE_SCHEMA_VERSION:
+            if not reader and payload.get("schema_version") != ACTION_CANDIDATE_SCHEMA_VERSION:
                 report("action_candidate schema_version mismatch")
             state_hash = payload.get("state_hash")
-            if isinstance(state_hash, str) and not is_valid_sha256_state_hash(state_hash):
+            if not reader and isinstance(state_hash, str) and not is_valid_sha256_state_hash(state_hash):
                 report("action_candidate state_hash invalid")
             # The tool contract emits a separate prepared-command candidate
             # after authorization. It cannot replace the outer Act's candidate.
@@ -118,12 +174,12 @@ def _check_attempt(events: list[_Event], violations: list[InvariantViolation]) -
                 and not (veto or failed_closed or interrupted or acted)
             ):
                 continue
-            if not anchor or parent != anchor or candidate or decision or acted or interrupted:
+            if not anchor or (not historical and parent != anchor) or candidate or decision or acted or interrupted:
                 report("invalid action_candidate anchor or order")
             candidate = event
         elif phase in ("governance", "governance.pre_act"):
             expected = candidate["id"] if candidate else anchor
-            if not expected or parent != expected or decision or acted or interrupted:
+            if not expected or (not historical and parent != expected) or decision or acted or interrupted:
                 report("governance must cite the current candidate or policy-only anchor")
             decision = identity
             mode, result = payload.get("mode"), payload.get("decision")
@@ -188,7 +244,7 @@ def _check_attempt(events: list[_Event], violations: list[InvariantViolation]) -
             if payload.get("x-action_candidate_id", candidate_id) != candidate_id:
                 report("act candidate extension mismatch")
 
-    if veto and not _legacy_veto(events):
+    if veto and not historical and not _legacy_veto(events):
         try:
             # The live hook runs before post-terminal learning is recorded.
             validate_event_hooks([e for e in events if e.get("phase") != "learn"])
@@ -200,6 +256,13 @@ def check_action_candidate_invariants(
     events: Iterable[Mapping[str, object]],
 ) -> list[InvariantViolation]:
     """Validate event identities before replay strips them, preserving attempt boundaries."""
+    return _check_action_candidate_invariants(events, reader=False)
+
+
+def _check_action_candidate_invariants(
+    events: Iterable[Mapping[str, object]], *, reader: bool,
+) -> list[InvariantViolation]:
+    """CLI readers validate lineage after their own schema and evidence checks."""
     violations: list[InvariantViolation] = []
     seen: set[str] = set()
     attempt: list[_Event] = []
@@ -258,12 +321,12 @@ def check_action_candidate_invariants(
                 or payload.get("event_offset") != checkpoint["payload"].get("event_offset")
             ):
                 violations.append(InvariantViolation(identity, "unrelated resume anchor"))
-            _check_attempt(attempt, violations)
+            _check_attempt(attempt, violations, reader=reader)
             attempt = []
         seen.add(identity)
         attempt.append(event)
         history.append(event)
-    _check_attempt(attempt, violations)
+    _check_attempt(attempt, violations, reader=reader)
     if saw_start and last_resume:
         # Reuse the read-only no-dispatch proof for the complete prefix. The
         # final attempt may itself legitimately execute a prepared command.
