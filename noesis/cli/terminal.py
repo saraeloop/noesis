@@ -106,8 +106,8 @@ def read_terminal(
         if schema_override and schema_override != version:
             issues.append(f"summary.json schema_version does not match requested {schema_override}")
     elif not issues:
-        issues.extend(validate_payloads(
-            summary, events, validate=True, schema_override=schema_override, state=state, final=final,
+        issues.extend(_evidence_issues(
+            summary, events, schema_override=schema_override, state=state, final=final,
         ))
     if version == "1.2.0":
         # This generation recorded status directly and had no adapter/verification contract.
@@ -127,6 +127,9 @@ def read_terminal(
         status = "error"
     if summary_only and validate:
         issues.append("events.jsonl missing")
+    # Requested diagnostics must not change ordinary veto corroboration.
+    if validate and not issues:
+        issues.extend(_lineage_issues(events))
     return status, issues
 
 
@@ -164,6 +167,31 @@ def validate_payloads(
 ) -> List[str]:
     if not validate:
         return []
+    issues = _evidence_issues(summary, events, schema_override=schema_override, state=state, final=final)
+    if not issues and summary.get("schema_version") != "1.2.0":
+        issues.extend(_lineage_issues(events))
+    return issues
+
+
+def _lineage_issues(events: Sequence[dict[str, Any]]) -> list[str]:
+    from noesis.diagnostics.invariants import _check_action_candidate_invariants
+
+    findings = _check_action_candidate_invariants(events, reader=True)
+    if not findings:
+        return []
+    # Veto hook failures are attributed to the decision anchoring the chain.
+    lines = {event["id"]: line for line, event in enumerate(events, 1)}
+    return [f"events.jsonl: line {lines[item.event_id]} lineage: {item.detail}" for item in findings]
+
+
+def _evidence_issues(
+    summary: dict[str, Any],
+    events: Sequence[dict[str, Any]],
+    *,
+    schema_override: str | None,
+    state: dict[str, Any] | None,
+    final: dict[str, Any] | None,
+) -> list[str]:
     paused = not summary and any(e.get("event_type") == "run.interrupt" for e in events)
     issues = [] if paused else summary_issues(summary)
     if schema_override and schema_override != summary.get("schema_version"):
